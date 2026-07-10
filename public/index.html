@@ -15,20 +15,20 @@
   <main class="app">
     <section class="card hero" id="authBox">
       <h1>Đen Trắng II</h1>
-      <p>Đăng nhập hoặc tạo tài khoản để chơi</p>
+      <p>Đăng nhập hoặc tạo tài khoản để chơi và lưu tỉ lệ thắng 10 ván gần nhất.</p>
 
       <h2>Đăng nhập</h2>
       <label>Tài khoản</label>
-      <input id="loginUsername" maxlength="24" placeholder="Ví dụ: player00" autocomplete="username" />
+      <input id="loginUsername" maxlength="24" placeholder="Ví dụ: admin" autocomplete="username" />
 
       <label>Mật khẩu</label>
       <input id="loginPassword" type="password" maxlength="12" placeholder="Mật khẩu" autocomplete="current-password" />
 
       <button id="loginBtn">Đăng nhập</button>
-     
+      <p class="muted small">Admin mặc định lần đầu: <b>admin</b> / <b>admin123</b>. Nên đổi bằng biến môi trường khi deploy.</p>
 
       <div class="divider">Tạo tài khoản mới</div>
-     
+      <p class="muted small">Người chơi có thể tự tạo tài khoản thường. Chỉ admin mới tạo được tài khoản admin.</p>
       <label>Username</label>
       <input id="registerUsername" maxlength="24" placeholder="vd: player01" autocomplete="username" />
 
@@ -62,6 +62,7 @@
             <div><b id="statRate">0%</b><span>Tỉ lệ thắng</span></div>
             <div><b id="statTotal">0</b><span>Ván gần nhất</span></div>
             <div><b id="statWLD">0/0/0</b><span>Thắng/Thua/Hòa</span></div>
+            <div class="token-stat"><b id="profileTokenBalance">0</b><span>🍃 TeaCoin</span></div>
           </div>
 
           <h2>10 ván gần nhất</h2>
@@ -118,6 +119,114 @@
         </section>
       </section>
 
+      <section class="card event-panel" id="eventPanel">
+        <div class="panel-head">
+          <div>
+            <div class="tea-event-title-wrap"><div class="tea-event-emblem" aria-hidden="true"><span class="tea-star">✦</span><span class="tea-cup">🍵</span><span class="tea-moon">☾</span><span class="tea-star">✧</span></div><h2 id="eventTitle">Đen Trắng Trong Tách Trà Có Trăng Và Sao</h2></div>
+            <p class="muted" id="eventStatusText">Đang tải thông tin event...</p>
+          </div>
+          <button id="refreshEventBtn" class="secondary small-btn">Tải lại</button>
+        </div>
+
+        <div class="event-summary-grid">
+          <div><span>🍃 TeaCoin của bạn</span><b id="eventMyBalance">0</b></div>
+          <div><span>Cược tối đa/phòng</span><b id="eventMaxBet">250.000</b></div>
+          <div><span>Phí quỹ mùa</span><b>5%</b></div>
+          <div id="seasonFundBox" class="hidden"><span>Quỹ mùa</span><b id="seasonFundValue">0</b></div>
+        </div>
+        <p class="event-countdown" id="eventCountdown"></p>
+
+        <div class="grid two event-room-grid">
+          <div class="event-box">
+            <h3>Tạo phòng cược</h3>
+            <p class="muted small">Hai người cược bằng nhau. TeaCoin chỉ bị khóa khi chủ phòng bấm bắt đầu.</p>
+            <label>Mức cược mỗi người</label>
+            <input id="eventWagerInput" type="number" min="1" max="250000" value="1000" />
+            <button id="createEventRoomBtn">Tạo phòng Trà Nguyệt</button>
+          </div>
+          <div class="event-box">
+            <h3>Vào phòng cược</h3>
+            <p class="muted small">Nhập mã phòng Trà Nguyệt do người chơi khác cung cấp.</p>
+            <label>Mã phòng Trà Nguyệt</label>
+            <input id="eventRoomCodeInput" maxlength="5" placeholder="VD: ABC12" />
+            <button id="joinEventRoomBtn">Vào phòng Trà Nguyệt</button>
+          </div>
+        </div>
+        <p class="error" id="eventRoomError"></p>
+        <p class="success" id="eventRoomSuccess"></p>
+
+        <div id="tokenOperatorPanel" class="event-box hidden">
+          <h3>🍃 Quản lý TeaCoin người chơi</h3>
+          <p class="muted small">Tea Staff có thể thêm TeaCoin. Tea Manager và Admin có thể thêm hoặc trừ TeaCoin. Mọi thao tác đều công khai kèm lý do.</p>
+          <div class="grid three">
+            <div><label>Username người chơi</label><input id="grantTokenUsername" maxlength="24" placeholder="player01" /></div>
+            <div><label>Số TeaCoin</label><input id="grantTokenAmount" type="number" min="1" max="1000000000" placeholder="1000" /></div>
+            <div><label>Lý do</label><input id="grantTokenReason" maxlength="160" placeholder="Thưởng event" /></div>
+          </div>
+          <div class="tea-coin-actions"><button id="grantTokenBtn" class="secondary tea-add-btn">🍃 Thêm TeaCoin</button><button id="deductTokenBtn" class="secondary tea-deduct-btn hidden">− Trừ TeaCoin</button></div>
+          <p class="error" id="grantTokenError"></p>
+          <p class="success" id="grantTokenSuccess"></p>
+        </div>
+
+        <div id="teaRolePanel" class="event-box tea-role-panel hidden">
+          <h3>🍵 Cấp role Tea Black White</h3>
+          <p class="muted small">Tea Staff, Tea Manager và Admin có thể cấp role cho người chơi event. Chỉ Tea Manager/Admin được gỡ role.</p>
+          <div class="grid two">
+            <div><label>Username người chơi</label><input id="teaRoleUsername" maxlength="24" placeholder="player01" /></div>
+            <div class="tea-role-actions"><button id="grantTeaRoleBtn" class="secondary tea-role-grant-btn">🍵 Cấp Tea Black White</button><button id="removeTeaRoleBtn" class="secondary danger-btn hidden">Gỡ role</button></div>
+          </div>
+          <p class="error" id="teaRoleError"></p>
+          <p class="success" id="teaRoleSuccess"></p>
+        </div>
+
+        <div id="managerRenamePanel" class="event-box hidden">
+          <h3>Tea Manager đổi tên người chơi trong event</h3>
+          <div class="grid two">
+            <div><label>Username</label><input id="managerRenameUsername" maxlength="24" placeholder="player01" /></div>
+            <div><label>Tên hiển thị mới</label><input id="managerRenameDisplayName" maxlength="24" placeholder="Tên mới" /></div>
+          </div>
+          <button id="managerRenameBtn" class="secondary">Đổi tên</button>
+          <p class="error" id="managerRenameError"></p>
+          <p class="success" id="managerRenameSuccess"></p>
+        </div>
+
+        <div id="eventAdminSettings" class="event-box hidden">
+          <h3>Cài đặt event dành cho Admin</h3>
+          <label class="check"><input id="eventEnabledInput" type="checkbox" /> Bật event</label>
+          <div class="grid two">
+            <div><label>Tên event</label><input id="eventNameInput" maxlength="60" /></div>
+            <div><label>Cược tối đa/phòng</label><input id="eventMaxBetInput" type="number" min="1" max="250000" value="250000" /></div>
+            <div><label>Bắt đầu</label><input id="eventStartInput" type="datetime-local" /></div>
+            <div><label>Kết thúc</label><input id="eventEndInput" type="datetime-local" /></div>
+          </div>
+          <button id="saveEventSettingsBtn" class="secondary">Lưu cài đặt event</button>
+          <p class="error" id="eventSettingsError"></p>
+          <p class="success" id="eventSettingsSuccess"></p>
+        </div>
+
+        <div class="grid three event-lists-grid">
+          <div>
+            <h3>🍃 Bảng xếp hạng TeaCoin đang có</h3>
+            <ul id="tokenLeaderboardList" class="leaderboard-list token-leaderboard"></ul>
+          </div>
+          <div class="tea-bw-leaderboard-box">
+            <h3>🍵 Bảng xếp hạng Tea Black White</h3>
+            <p class="muted small">Chỉ xếp hạng người chơi đã được cấp role, theo số TeaCoin đang có.</p>
+            <ul id="teaBlackWhiteLeaderboardList" class="leaderboard-list token-leaderboard tea-bw-leaderboard"></ul>
+          </div>
+          <div>
+            <h3>📜 Sổ TeaCoin công khai</h3>
+            <ul id="publicGrantFeed" class="admin-log-list"></ul>
+          </div>
+        </div>
+
+        <div id="eventAuditPanel" class="hidden">
+          <div class="divider">Log quản lý event</div>
+          <p class="muted small">Chỉ Tea Manager/Admin thấy. Gồm thêm/trừ TeaCoin, cấp/gỡ Tea Black White, đổi tên trong event, khóa cược, trả thưởng và hoàn cược.</p>
+          <ul id="eventAuditList" class="admin-log-list"></ul>
+        </div>
+      </section>
+
       <section class="card hidden" id="finalSummaryCard">
         <div class="panel-head">
           <div>
@@ -132,7 +241,7 @@
         <div class="panel-head">
           <div>
             <h2>Bảng xếp hạng chuỗi thắng</h2>
-            <p class="muted">Chỉ người chơi có chuỗi thắng từ 3 trở lên mới xuất hiện. Top 1/2/3 sẽ có huy hiệu khi vào phòng.</p>
+            <p class="muted">Admin có thể bật/tắt bảng này. Khi tắt, chỉ VIP/Admin xem được. Chỉ người chơi có chuỗi thắng từ 3 trở lên mới xuất hiện. Top 1/2/3 sẽ có huy hiệu khi vào phòng.</p>
           </div>
           <button id="refreshLeaderboardBtn" class="secondary small-btn">Tải lại</button>
         </div>
@@ -142,7 +251,7 @@
 
       <section class="card admin-panel hidden" id="adminPanel">
         <h2>Quản trị tài khoản</h2>
-      
+        <p class="muted">Chỉ tài khoản admin mới thấy mục này. Admin có thể tạo, xem IP, xem lịch sử đấu, chỉnh bảng xếp hạng và xóa tài khoản spam.</p>
 
         <div class="divider">Cài đặt hiển thị</div>
         <div class="admin-settings-box">
@@ -199,9 +308,11 @@
             <input id="newPassword" type="password" maxlength="12" placeholder="Mật khẩu tối đa 12 ký tự" />
           </div>
         </div>
-        <label class="check"><input id="newIsAdmin" type="checkbox" /> Cho tài khoản này làm admin</label>
+        <label class="check"><input id="newIsAdmin" type="checkbox" /> Cho tài khoản này làm Admin</label>
+        <label class="check"><input id="newIsManager" type="checkbox" /> Cho tài khoản này làm Tea Manager</label>
+        <label class="check"><input id="newIsStaff" type="checkbox" /> Cho tài khoản này làm Tea Staff</label>
         <label class="check"><input id="newIsVip" type="checkbox" /> Cho tài khoản này làm VIP</label>
-        <p class="muted small">Mật khẩu từ 4 đến 12 ký tự. Người chơi tự tạo tài khoản chỉ là tài khoản thường. Chỉ admin mới tạo/cấp được VIP.</p>
+        <p class="muted small">Mật khẩu từ 4 đến 12 ký tự. Chỉ Admin được cấp/gỡ Tea Staff, Tea Manager và VIP. Hai role Tea chỉ có quyền trong event.</p>
         <button id="createAccountBtn">Tạo tài khoản</button>
         <p class="error" id="adminError"></p>
         <p class="success" id="adminSuccess"></p>
@@ -244,6 +355,7 @@
         <div>
           <div class="muted">Mã phòng</div>
           <div class="room-code" id="roomCode">-----</div>
+          <div id="eventRoomMeta" class="event-room-meta hidden"></div>
         </div>
         <div class="topbar-actions">
           <button id="copyBtn" class="secondary">Copy mã</button>

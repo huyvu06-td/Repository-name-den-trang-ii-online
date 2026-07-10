@@ -114,3 +114,31 @@ Cách an toàn nhất trước khi cập nhật:
 4. Nếu Neon trống hoặc dữ liệu chưa đúng, đăng nhập admin rồi dùng **Khôi phục backup**.
 
 Không đăng file backup lên GitHub công khai vì file có dữ liệu tài khoản, IP và session đăng nhập.
+
+## Event “Đen Trắng Trong Tách Trà Có Trăng Và Sao”
+
+Event có giao diện riêng theo phong cách vintage màu hồng, trang trí tách trà, trăng và sao. Đơn vị nội bộ của event là **🍃 TeaCoin**, hoàn toàn miễn phí, không nạp/rút và không quy đổi thành tiền.
+
+- Hai người cược số TeaCoin bằng nhau; giới hạn cứng tối đa `250.000 TeaCoin/người/phòng`.
+- TeaCoin chỉ bị khóa khi chủ phòng bấm **Bắt đầu**.
+- Người thắng nhận tổng cược sau khi trừ 5%; 5% được chuyển vào quỹ mùa.
+- Quỹ mùa chỉ Admin và Tea Manager xem được.
+- **Tea Staff:** chỉ có quyền thêm TeaCoin trong event.
+- **Tea Manager:** thêm/trừ TeaCoin, xem quỹ mùa, đổi tên người chơi trong event và xem log quản lý event.
+- Khi trừ TeaCoin bắt buộc ghi lý do; không thể trừ quá số dư hiện có.
+- Mọi lượt thêm/trừ TeaCoin được hiển thị công khai, ghi rõ người thao tác, người nhận/bị trừ, số lượng và lý do.
+- Có bảng xếp hạng số TeaCoin hiện có cho toàn bộ người chơi.
+- Chỉ Admin có thể cấp/gỡ role Tea Staff và Tea Manager.
+- Tea Staff và Tea Manager không có quyền quản trị ngoài phạm vi event và không có huy hiệu trong phòng đấu thường.
+- Nếu Render/server restart trong lúc ván event đang chạy, khi server khởi động lại hệ thống tự hoàn TeaCoin của các ván chưa hoàn tất.
+
+Dữ liệu vẫn lưu trong Neon/Postgres bằng các cột/bảng nội bộ hiện có (`users.token_balance`, `token_transactions`, `event_matches`), nên không cần tạo lại bảng hay đổi `DATABASE_URL`.
+
+## Role Tea Black White
+
+- Role `Tea Black White` dành riêng cho người chơi event.
+- Tea Staff, Tea Manager và Admin có thể cấp role theo username trong khu vực event.
+- Chỉ Tea Manager và Admin được gỡ role; Admin cũng có thể chỉnh trực tiếp trong bảng tài khoản.
+- Role chỉ hiển thị trong event/phòng event, không tạo quyền quản trị ngoài event.
+- Có bảng xếp hạng riêng cho người có role Tea Black White, sắp xếp theo số TeaCoin đang có.
+- Khi deploy, server tự thêm cột `users.is_tea_black_white` trên Neon; không cần chạy SQL thủ công.

@@ -18,6 +18,15 @@ let leaderboardMeta = { visible: true, publicEnabled: true, privileged: false, m
 let adminSettingsLoaded = false;
 let adminSettingsState = { leaderboardPublic: true, matchLogPublic: true };
 let finalSummaryState = null;
+let eventState = {
+  event: { name: 'Đen Trắng Trong Tách Trà Có Trăng Và Sao', active: false, status: 'inactive', maxBet: 250000, feePercent: 5 },
+  me: null,
+  tokenLeaderboard: [],
+  teaBlackWhiteLeaderboard: [],
+  grantFeed: [],
+  auditFeed: []
+};
+let eventCountdownTimer = null;
 
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +56,16 @@ const backupError = $('backupError');
 const backupSuccess = $('backupSuccess');
 const adminAnnouncementError = $('adminAnnouncementError');
 const adminAnnouncementSuccess = $('adminAnnouncementSuccess');
+const eventRoomError = $('eventRoomError');
+const eventRoomSuccess = $('eventRoomSuccess');
+const grantTokenError = $('grantTokenError');
+const grantTokenSuccess = $('grantTokenSuccess');
+const teaRoleError = $('teaRoleError');
+const teaRoleSuccess = $('teaRoleSuccess');
+const managerRenameError = $('managerRenameError');
+const managerRenameSuccess = $('managerRenameSuccess');
+const eventSettingsError = $('eventSettingsError');
+const eventSettingsSuccess = $('eventSettingsSuccess');
 
 $('loginBtn').onclick = () => {
   authError.textContent = '';
@@ -92,6 +111,106 @@ $('joinBtn').onclick = () => {
   });
 };
 
+$('refreshEventBtn').onclick = () => loadEventState(true);
+
+$('createEventRoomBtn').onclick = () => {
+  eventRoomError.textContent = '';
+  eventRoomSuccess.textContent = '';
+  socket.emit('createEventRoom', { wager: Number($('eventWagerInput').value) }, (res) => {
+    if (!res.ok) return eventRoomError.textContent = res.error;
+    mySeat = res.seat;
+    eventRoomSuccess.textContent = `Đã tạo phòng Trà Nguyệt ${res.code}.`;
+    showGame();
+  });
+};
+
+$('joinEventRoomBtn').onclick = () => {
+  eventRoomError.textContent = '';
+  eventRoomSuccess.textContent = '';
+  socket.emit('joinEventRoom', { code: $('eventRoomCodeInput').value }, (res) => {
+    if (!res.ok) return eventRoomError.textContent = res.error;
+    mySeat = res.seat;
+    showGame();
+  });
+};
+
+$('grantTokenBtn').onclick = () => {
+  grantTokenError.textContent = '';
+  grantTokenSuccess.textContent = '';
+  socket.emit('grantTokens', {
+    username: $('grantTokenUsername').value,
+    amount: Number($('grantTokenAmount').value),
+    reason: $('grantTokenReason').value
+  }, (res) => {
+    if (!res.ok) return grantTokenError.textContent = res.error;
+    grantTokenSuccess.textContent = res.message || 'Đã thêm TeaCoin.';
+    $('grantTokenAmount').value = '';
+    $('grantTokenReason').value = '';
+    loadEventState(false);
+  });
+};
+
+
+$('deductTokenBtn').onclick = () => {
+  grantTokenError.textContent = '';
+  grantTokenSuccess.textContent = '';
+  const reason = $('grantTokenReason').value.trim();
+  if (!reason) return grantTokenError.textContent = 'Bắt buộc nhập lý do trừ TeaCoin.';
+  socket.emit('deductTeaCoins', {
+    username: $('grantTokenUsername').value,
+    amount: Number($('grantTokenAmount').value),
+    reason
+  }, (res) => {
+    if (!res.ok) return grantTokenError.textContent = res.error;
+    grantTokenSuccess.textContent = res.message || 'Đã trừ TeaCoin.';
+    $('grantTokenAmount').value = '';
+    $('grantTokenReason').value = '';
+    loadEventState(false);
+  });
+};
+
+$('grantTeaRoleBtn').onclick = () => {
+  teaRoleError.textContent = '';
+  teaRoleSuccess.textContent = '';
+  socket.emit('setTeaBlackWhiteRole', {
+    username: $('teaRoleUsername').value,
+    enabled: true
+  }, (res) => {
+    if (!res.ok) return teaRoleError.textContent = res.error;
+    teaRoleSuccess.textContent = res.message || 'Đã cấp role Tea Black White.';
+    loadEventState(false);
+  });
+};
+
+$('removeTeaRoleBtn').onclick = () => {
+  teaRoleError.textContent = '';
+  teaRoleSuccess.textContent = '';
+  socket.emit('setTeaBlackWhiteRole', {
+    username: $('teaRoleUsername').value,
+    enabled: false
+  }, (res) => {
+    if (!res.ok) return teaRoleError.textContent = res.error;
+    teaRoleSuccess.textContent = res.message || 'Đã gỡ role Tea Black White.';
+    loadEventState(false);
+  });
+};
+
+$('managerRenameBtn').onclick = () => {
+  managerRenameError.textContent = '';
+  managerRenameSuccess.textContent = '';
+  socket.emit('managerRenamePlayer', {
+    username: $('managerRenameUsername').value,
+    displayName: $('managerRenameDisplayName').value
+  }, (res) => {
+    if (!res.ok) return managerRenameError.textContent = res.error;
+    managerRenameSuccess.textContent = res.message || 'Đã đổi tên.';
+    $('managerRenameDisplayName').value = '';
+    loadEventState(false);
+  });
+};
+
+$('saveEventSettingsBtn').onclick = () => saveEventSettings();
+
 $('copyBtn').onclick = async () => {
   if (!roomState) return;
   await navigator.clipboard.writeText(roomState.code);
@@ -101,9 +220,11 @@ $('copyBtn').onclick = async () => {
 
 $('leaveRoomBtn').onclick = () => {
   if (!roomState) return;
-  const msg = roomState.started
-    ? 'Ván đang diễn ra. Rời phòng sẽ đóng phòng cho cả hai người chơi. Bạn chắc chắn muốn rời?'
-    : 'Rời phòng này? Phòng sẽ đóng và nếu muốn chơi tiếp cần tạo phòng mới.';
+  const msg = roomState.isEvent && roomState.started
+    ? 'Đây là ván cược đang diễn ra. Rời phòng sẽ bị xử thua và đối thủ nhận thưởng. Bạn chắc chắn muốn rời?'
+    : roomState.started
+      ? 'Ván đang diễn ra. Rời phòng sẽ đóng phòng cho cả hai người chơi. Bạn chắc chắn muốn rời?'
+      : 'Rời phòng này? Phòng sẽ đóng và nếu muốn chơi tiếp cần tạo phòng mới.';
   if (!confirm(msg)) return;
   socket.emit('leaveRoom', (res) => {
     if (!res.ok) return alert(res.error);
@@ -258,6 +379,8 @@ $('createAccountBtn').onclick = () => {
     displayName: $('newDisplayName').value,
     password: $('newPassword').value,
     isAdmin: $('newIsAdmin').checked,
+    isManager: $('newIsManager').checked,
+    isStaff: $('newIsStaff').checked,
     isVip: $('newIsVip').checked
   }, (res) => {
     if (!res.ok) return adminError.textContent = res.error;
@@ -266,6 +389,8 @@ $('createAccountBtn').onclick = () => {
     $('newDisplayName').value = '';
     $('newPassword').value = '';
     $('newIsAdmin').checked = false;
+    $('newIsManager').checked = false;
+    $('newIsStaff').checked = false;
     $('newIsVip').checked = false;
     loadAdminUsers(false);
   });
@@ -279,12 +404,65 @@ $('adminUserList').addEventListener('click', (e) => {
   const id = btn.dataset.id;
   if (btn.dataset.action === 'view-history') viewPlayerHistory(id);
   if (btn.dataset.action === 'toggle-vip') toggleVip(id, btn.dataset.value === 'true');
+  if (btn.dataset.action === 'toggle-tea-black-white') toggleTeaBlackWhite(id, btn.dataset.value === 'true');
+  if (btn.dataset.action === 'toggle-staff') toggleStaff(id, btn.dataset.value === 'true');
+  if (btn.dataset.action === 'toggle-manager') toggleManager(id, btn.dataset.value === 'true');
   if (btn.dataset.action === 'set-streak') setWinStreak(id, btn.dataset.name, btn.dataset.current);
   if (btn.dataset.action === 'delete-account') deleteAccount(id, btn.dataset.username);
   if (btn.dataset.action === 'unlock-account') unlockAccount(id, btn.dataset.username);
   if (btn.dataset.action === 'reset-password') resetUserPassword(id, btn.dataset.username);
 });
 
+
+function loadEventState(showMessage = false) {
+  if (showMessage) $('eventStatusText').textContent = 'Đang tải thông tin event...';
+  socket.emit('getEventState', {}, (res) => {
+    if (!res.ok) {
+      $('eventStatusText').textContent = res.error;
+      return;
+    }
+    eventState = {
+      event: res.event || {},
+      me: res.me || null,
+      tokenLeaderboard: res.tokenLeaderboard || [],
+      teaBlackWhiteLeaderboard: res.teaBlackWhiteLeaderboard || [],
+      grantFeed: res.grantFeed || [],
+      auditFeed: res.auditFeed || []
+    };
+    renderEventState();
+  });
+}
+
+function toLocalInputValue(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const offset = d.getTimezoneOffset();
+  return new Date(d.getTime() - offset * 60000).toISOString().slice(0, 16);
+}
+
+function localInputToIso(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+}
+
+function saveEventSettings() {
+  if (!profile?.isAdmin) return;
+  eventSettingsError.textContent = '';
+  eventSettingsSuccess.textContent = '';
+  socket.emit('updateEventSettings', {
+    eventEnabled: $('eventEnabledInput').checked,
+    eventName: $('eventNameInput').value,
+    eventStartAt: localInputToIso($('eventStartInput').value),
+    eventEndAt: localInputToIso($('eventEndInput').value),
+    eventMaxBet: Number($('eventMaxBetInput').value)
+  }, (res) => {
+    if (!res.ok) return eventSettingsError.textContent = res.error;
+    eventSettingsSuccess.textContent = res.message || 'Đã lưu cài đặt event.';
+    loadEventState(false);
+  });
+}
 
 function loadLeaderboard(showMessage = false) {
   if (showMessage) $('leaderboardStatus').textContent = 'Đang tải bảng xếp hạng...';
@@ -476,6 +654,12 @@ function renderAdminUsers(users) {
     const disableDelete = profile?.id === u.id ? 'disabled title="Không thể xóa chính mình"' : '';
     const vipActionText = u.isVip ? 'Gỡ VIP' : 'Cấp VIP';
     const nextVipValue = u.isVip ? 'false' : 'true';
+    const teaBwActionText = u.isTeaBlackWhite ? 'Gỡ Tea Black White' : 'Cấp Tea Black White';
+    const nextTeaBwValue = u.isTeaBlackWhite ? 'false' : 'true';
+    const staffActionText = u.isStaff ? 'Gỡ Tea Staff' : 'Cấp Tea Staff';
+    const nextStaffValue = u.isStaff ? 'false' : 'true';
+    const managerActionText = u.isManager ? 'Gỡ Tea Manager' : 'Cấp Tea Manager';
+    const nextManagerValue = u.isManager ? 'false' : 'true';
     const lockedMeta = u.isLocked
       ? `<span class="badge locked-badge">🔒 Đang khóa</span><span class="badge">Lý do: ${escapeHtml(u.lockReason || 'Nghi ngờ gian lận')}</span><span class="badge">IP khóa: ${escapeHtml(lockIp || 'Không rõ')}</span>`
       : '';
@@ -486,18 +670,22 @@ function renderAdminUsers(users) {
       <li class="admin-user-row ${u.isAdmin ? 'admin-user-special' : ''} ${u.isVip ? 'vip-user-special' : ''} ${u.isLocked ? 'locked-user-row' : ''}">
         ${renderUserMini({ ...u, online: !!u.online })}
         <div class="admin-user-meta">
-          ${renderRoleBadges(u)}
+          ${renderRoleBadges(u)} ${renderEventRoleBadges(u)}
           <span class="badge">${status}</span>
           <span class="badge">IP: ${escapeHtml(ip)}</span>
           <span class="badge">10 ván: ${escapeHtml(wld)}</span>
           <span class="badge">Chuỗi: ${Number(u.currentWinStreak || 0)}</span>
           <span class="badge">Cao nhất: ${Number(u.bestWinStreak || 0)}</span>
+          <span class="badge token-badge">🍃 ${formatToken(u.tokenBalance || 0)} TeaCoin</span>
           ${lockedMeta}
         </div>
         <div class="admin-actions">
           <button class="small-btn" data-action="view-history" data-id="${escapeHtml(u.id)}">Xem lịch sử</button>
           <button class="secondary small-btn" data-action="set-streak" data-id="${escapeHtml(u.id)}" data-name="${escapeHtml(u.displayName)}" data-current="${Number(u.currentWinStreak || 0)}">Sửa chuỗi</button>
+          <button class="secondary small-btn tea-bw-admin-btn" data-action="toggle-tea-black-white" data-id="${escapeHtml(u.id)}" data-value="${nextTeaBwValue}">${teaBwActionText}</button>
           <button class="secondary small-btn" data-action="toggle-vip" data-id="${escapeHtml(u.id)}" data-value="${nextVipValue}">${vipActionText}</button>
+          <button class="secondary small-btn" data-action="toggle-staff" data-id="${escapeHtml(u.id)}" data-value="${nextStaffValue}">${staffActionText}</button>
+          <button class="secondary small-btn" data-action="toggle-manager" data-id="${escapeHtml(u.id)}" data-value="${nextManagerValue}">${managerActionText}</button>
           ${unlockBtn}
           <button class="secondary small-btn" data-action="reset-password" data-id="${escapeHtml(u.id)}" data-username="${escapeHtml(u.username)}">Đặt lại mật khẩu</button>
           <button class="secondary small-btn danger-btn" data-action="delete-account" data-id="${escapeHtml(u.id)}" data-username="${escapeHtml(u.username)}" ${disableDelete}>Xóa tài khoản</button>
@@ -571,6 +759,34 @@ function toggleVip(userId, nextValue) {
     adminSuccess.textContent = res.message || 'Đã cập nhật VIP.';
     loadAdminUsers(false);
     loadLeaderboard(false);
+  });
+}
+
+function toggleTeaBlackWhite(userId, nextValue) {
+  adminError.textContent = '';
+  socket.emit('toggleTeaBlackWhite', { userId, isTeaBlackWhite: nextValue }, (res) => {
+    if (!res.ok) return adminError.textContent = res.error;
+    adminSuccess.textContent = res.message || 'Đã cập nhật role Tea Black White.';
+    loadAdminUsers();
+    loadEventState(false);
+  });
+}
+
+function toggleStaff(userId, nextValue) {
+  adminUserError.textContent = '';
+  socket.emit('toggleStaff', { userId, isStaff: nextValue }, (res) => {
+    if (!res.ok) return adminUserError.textContent = res.error;
+    adminSuccess.textContent = res.message || 'Đã cập nhật Tea Staff.';
+    loadAdminUsers(false);
+  });
+}
+
+function toggleManager(userId, nextValue) {
+  adminUserError.textContent = '';
+  socket.emit('toggleManager', { userId, isManager: nextValue }, (res) => {
+    if (!res.ok) return adminUserError.textContent = res.error;
+    adminSuccess.textContent = res.message || 'Đã cập nhật Tea Manager.';
+    loadAdminUsers(false);
   });
 }
 
@@ -800,6 +1016,20 @@ socket.on('leaderboardState', (state) => {
   renderLeaderboard();
 });
 
+socket.on('eventState', (state) => {
+  eventState = {
+    event: state?.event || {},
+    me: state?.me || null,
+    tokenLeaderboard: state?.tokenLeaderboard || [],
+    teaBlackWhiteLeaderboard: state?.teaBlackWhiteLeaderboard || [],
+    grantFeed: state?.grantFeed || [],
+    auditFeed: state?.auditFeed || []
+  };
+  if (profile && state?.me) profile.tokenBalance = Number(state.me.tokenBalance || 0);
+  renderEventState();
+  if (profile) renderProfileTokenOnly();
+});
+
 socket.on('adminSettingsState', (state) => {
   if (!profile?.isAdmin) return;
   adminSettingsState = state?.settings || adminSettingsState;
@@ -827,6 +1057,7 @@ socket.on('gameEnded', (data) => {
   privateState = null;
   mySeat = null;
   loadLeaderboard(false);
+  loadEventState(false);
   showDashboard();
   renderFinalSummary();
 });
@@ -882,6 +1113,7 @@ function handleAuthSuccess(res) {
   renderProfile();
   applyPremiumExperience();
   loadLeaderboard(false);
+  loadEventState(false);
   if (res.rejoined) {
     mySeat = res.rejoined.seat;
     showGame();
@@ -907,6 +1139,7 @@ function showDashboard() {
   dashboardBox.classList.remove('hidden');
   gameBox.classList.add('hidden');
   renderLeaderboard();
+  renderEventState();
   renderFinalSummary();
 }
 
@@ -940,6 +1173,7 @@ function renderProfile() {
   $('statRate').textContent = `${statData.winRate || 0}%`;
   $('statTotal').textContent = statData.total || 0;
   $('statWLD').textContent = `${statData.wins || 0}/${statData.losses || 0}/${statData.draws || 0}`;
+  renderProfileTokenOnly();
 
   if (!statData.recent || !statData.recent.length) {
     $('recentList').innerHTML = '<li class="muted">Chưa có ván nào được lưu.</li>';
@@ -955,6 +1189,7 @@ function renderProfile() {
   $('passwordPanel').classList.remove('hidden');
 
   renderLeaderboard();
+  renderEventState();
 
   if (profile.isAdmin && !adminLogsLoaded) {
     adminLogsLoaded = true;
@@ -979,6 +1214,14 @@ function renderGame() {
   gameBox.classList.toggle('room-has-vip', hasVip);
 
   $('roomCode').textContent = roomState.code;
+  const eventMeta = $('eventRoomMeta');
+  if (roomState.isEvent && roomState.event) {
+    eventMeta.classList.remove('hidden');
+    eventMeta.textContent = `🍵 Phòng Trà Nguyệt · 🍃 ${formatToken(roomState.event.wager)} TeaCoin/người · Thưởng dự kiến 🍃 ${formatToken(roomState.event.estimatedPrize)} TeaCoin`;
+  } else {
+    eventMeta.classList.add('hidden');
+    eventMeta.textContent = '';
+  }
 
   renderPlayer(0);
   renderPlayer(1);
@@ -996,7 +1239,7 @@ function renderPlayer(seat) {
   card.classList.toggle('player-vip', !!p.isVip && !p.isAdmin);
   setAvatar($(`p${seat}Avatar`), p.name || `P${seat + 1}`, p.avatar);
   const medal = p.badge?.icon ? `<span class="rank-badge" title="${escapeHtml(p.badge.label || '')}">${p.badge.icon}</span>` : '';
-  const roleBadges = renderRoleBadges(p);
+  const roleBadges = `${renderRoleBadges(p)} ${roomState.isEvent ? renderEventRoleBadges(p) : ''}`.trim();
   $(`p${seat}Name`).innerHTML = p.name
     ? `${medal} ${roleBadges} ${escapeHtml(p.name)}${mySeat === seat ? ' <span class="muted">(Bạn)</span>' : ''}`
     : `Đang chờ người chơi ${seat + 1}`;
@@ -1021,7 +1264,9 @@ function renderStatus() {
 
   if (!roomState.started) {
     $('statusTitle').textContent = 'Phòng chờ';
-    $('statusText').textContent = p1 ? 'Đủ 2 người. Chủ phòng có thể bắt đầu.' : 'Gửi mã phòng cho bạn để vào chơi.';
+    $('statusText').textContent = roomState.isEvent
+      ? (p1 ? `Đủ 2 người. Khi bắt đầu, mỗi người sẽ bị khóa ${formatToken(roomState.event?.wager || 0)} TeaCoin.` : 'Gửi mã phòng Trà Nguyệt cho đối thủ. TeaCoin chưa bị trừ khi đang chờ.')
+      : (p1 ? 'Đủ 2 người. Chủ phòng có thể bắt đầu.' : 'Gửi mã phòng cho bạn để vào chơi.');
     if (isHost && p0 && p1) $('startBtn').classList.remove('hidden');
     return;
   }
@@ -1097,13 +1342,14 @@ function renderLog() {
   $('logList').innerHTML = roomState.log.map(item => `<li>${escapeHtml(item)}</li>`).join('');
 }
 
-function renderUserMini(user) {
+function renderUserMini(user, options = {}) {
   const status = user.online ? '<span class="online-dot"></span>Online' : 'Offline';
+  const eventBadges = options.showEventRoles ? renderEventRoleBadges(user) : '';
   return `
     <div class="mini-user ${user.isAdmin ? 'mini-admin' : ''} ${user.isVip ? 'mini-vip' : ''}">
       <div class="avatar small-avatar" style="${user.avatar ? `background-image:url('${user.avatar.replaceAll("'", "%27")}')` : ''}">${user.avatar ? '' : escapeHtml(String(user.displayName || '?').charAt(0).toUpperCase())}</div>
       <div class="mini-user-info">
-        <b>${renderRoleBadges(user)} ${escapeHtml(user.displayName)}</b>
+        <b>${renderRoleBadges(user)} ${eventBadges} ${escapeHtml(user.displayName)}</b>
         <span class="muted">@${escapeHtml(user.username)} · ${status} · chuỗi ${Number(user.currentWinStreak || 0)}</span>
       </div>
     </div>
@@ -1147,7 +1393,13 @@ function renderFinalSummary() {
   $('finalSummaryTitle').textContent = s.winnerSeat === null
     ? `Kết quả phòng ${s.roomCode || ''} — Hòa`
     : `Kết quả phòng ${s.roomCode || ''} — ${s.winnerName || ''} thắng`;
-  $('finalSummaryMeta').textContent = `Tỉ số ${s.finalScore || ''}${time ? ` | ${time}` : ''}. Hai người chơi đã được đưa ra khỏi phòng, muốn chơi tiếp hãy tạo phòng mới.`;
+  let meta = `Tỉ số ${s.finalScore || ''}${time ? ` | ${time}` : ''}. Hai người chơi đã được đưa ra khỏi phòng, muốn chơi tiếp hãy tạo phòng mới.`;
+  if (s.isEvent && s.eventSettlement) {
+    const e = s.eventSettlement;
+    if (e.type === 'winner') meta += ` Người thắng nhận ${formatToken(e.prize)} TeaCoin, phí quỹ mùa ${formatToken(e.fee)} TeaCoin.`;
+    if (e.type === 'refund') meta += ' Ván hòa/đóng phòng nên hệ thống đã hoàn đủ TeaCoin cược.';
+  }
+  $('finalSummaryMeta').textContent = meta;
 
   if (s.matchLogVisible === false) {
     $('finalRoundList').innerHTML = `<li class="admin-log-item muted">${escapeHtml(s.matchLogMessage || 'Log sau trận đấu đang được admin tắt.')}</li>`;
@@ -1172,6 +1424,109 @@ function renderFinalSummary() {
 }
 
 
+function formatToken(value) {
+  return Math.max(0, Number(value || 0)).toLocaleString('vi-VN');
+}
+
+function renderProfileTokenOnly() {
+  if ($('profileTokenBalance')) $('profileTokenBalance').textContent = formatToken(profile?.tokenBalance || eventState?.me?.tokenBalance || 0);
+}
+
+function renderEventState() {
+  const e = eventState?.event || {};
+  const me = eventState?.me || {};
+  if (!$('eventTitle')) return;
+  $('eventTitle').textContent = e.name || 'Đen Trắng Trong Tách Trà Có Trăng Và Sao';
+  $('eventStatusText').textContent = e.message || 'Chưa có thông tin event.';
+  $('eventMyBalance').textContent = formatToken(me.tokenBalance || profile?.tokenBalance || 0);
+  $('eventMaxBet').textContent = formatToken(e.maxBet || 250000);
+  $('eventWagerInput').max = Number(e.maxBet || 250000);
+  $('eventWagerInput').disabled = !e.active;
+  $('createEventRoomBtn').disabled = !e.active;
+  $('joinEventRoomBtn').disabled = !e.active;
+  $('eventRoomCodeInput').disabled = !e.active;
+
+  $('seasonFundBox').classList.toggle('hidden', !me.canViewFund);
+  if (me.canViewFund) $('seasonFundValue').textContent = formatToken(e.seasonFund || 0);
+  $('tokenOperatorPanel').classList.toggle('hidden', !(me.canGrant || me.canDeduct));
+  $('teaRolePanel').classList.toggle('hidden', !me.canGrantTeaBlackWhite);
+  $('removeTeaRoleBtn').classList.toggle('hidden', !me.canRemoveTeaBlackWhite);
+  $('grantTokenBtn').classList.toggle('hidden', !me.canGrant);
+  $('deductTokenBtn').classList.toggle('hidden', !me.canDeduct);
+  $('managerRenamePanel').classList.toggle('hidden', !me.canRename);
+  $('eventAdminSettings').classList.toggle('hidden', !me.canManage);
+  $('eventAuditPanel').classList.toggle('hidden', !me.canViewFund);
+
+  if (me.canManage) {
+    $('eventEnabledInput').checked = !!e.enabled;
+    $('eventNameInput').value = e.name || 'Đen Trắng Trong Tách Trà Có Trăng Và Sao';
+    $('eventMaxBetInput').value = Number(e.maxBet || 250000);
+    if (document.activeElement !== $('eventStartInput')) $('eventStartInput').value = toLocalInputValue(e.startAt);
+    if (document.activeElement !== $('eventEndInput')) $('eventEndInput').value = toLocalInputValue(e.endAt);
+  }
+
+  const leaders = eventState.tokenLeaderboard || [];
+  $('tokenLeaderboardList').innerHTML = leaders.length ? leaders.map((u) => `
+    <li class="leaderboard-row token-row">
+      <span class="rank">${u.rank <= 3 ? ['🥇','🥈','🥉'][u.rank - 1] : `#${u.rank}`}</span>
+      ${renderUserMini({ ...u, online: false }, { showEventRoles: true })}
+      <div class="streak-box token-box"><b>🍃 ${formatToken(u.tokenBalance)}</b><span>TeaCoin</span></div>
+    </li>
+  `).join('') : '<li class="muted">Chưa có dữ liệu TeaCoin.</li>';
+
+  const teaPlayers = eventState.teaBlackWhiteLeaderboard || [];
+  $('teaBlackWhiteLeaderboardList').innerHTML = teaPlayers.length ? teaPlayers.map((u) => `
+    <li class="leaderboard-row token-row tea-bw-row">
+      <span class="rank">${u.rank <= 3 ? ['🥇','🥈','🥉'][u.rank - 1] : `#${u.rank}`}</span>
+      ${renderUserMini({ ...u, online: false }, { showEventRoles: true })}
+      <div class="streak-box token-box"><b>🍃 ${formatToken(u.tokenBalance)}</b><span>TeaCoin</span></div>
+    </li>
+  `).join('') : '<li class="muted">Chưa có người chơi mang role Tea Black White.</li>';
+
+  const grants = eventState.grantFeed || [];
+  $('publicGrantFeed').innerHTML = grants.length ? grants.map((t) => {
+    const time = new Date(t.at).toLocaleString('vi-VN');
+    const isDeduct = t.type === 'deduct';
+    const action = isDeduct ? 'đã trừ' : 'đã thêm';
+    const sign = isDeduct ? '−' : '+';
+    return `<li class="admin-log-item tea-ledger-item ${isDeduct ? 'tea-ledger-minus' : 'tea-ledger-plus'}"><b>${escapeHtml(t.actor?.role || 'TEA STAFF')} ${escapeHtml(t.actor?.displayName || '')}</b> ${action} <b>${sign}${formatToken(Math.abs(t.amount))} TeaCoin</b> ${isDeduct ? 'của' : 'cho'} <b>${escapeHtml(t.target?.displayName || t.target?.username || '')}</b><div class="muted small">${escapeHtml(time)}${t.reason ? ` · Lý do: ${escapeHtml(t.reason)}` : ''}</div></li>`;
+  }).join('') : '<li class="muted">Chưa có giao dịch TeaCoin công khai.</li>';
+
+  const audit = eventState.auditFeed || [];
+  if (me.canViewFund) {
+    $('eventAuditList').innerHTML = audit.length ? audit.map((t) => {
+      const labels = {
+        grant: 'Thêm TeaCoin', deduct: 'Trừ TeaCoin', rename: 'Đổi tên trong event', tea_role_grant: 'Cấp Tea Black White', tea_role_revoke: 'Gỡ Tea Black White', wager_lock: 'Khóa cược', wager_payout: 'Trả thưởng', wager_refund: 'Hoàn cược', season_fee: 'Phí quỹ mùa'
+      };
+      const time = new Date(t.at).toLocaleString('vi-VN');
+      const target = t.target?.displayName ? ` → ${t.target.displayName}` : '';
+      return `<li class="admin-log-item"><b>${escapeHtml(labels[t.type] || t.type)}</b>${escapeHtml(target)} · ${t.amount ? formatToken(Math.abs(t.amount)) + ' TeaCoin' : ''}<div class="muted small">${escapeHtml(time)} · ${escapeHtml(t.actor?.displayName || 'Hệ thống')}${t.reason ? ` · ${escapeHtml(t.reason)}` : ''}</div></li>`;
+    }).join('') : '<li class="muted">Chưa có log event.</li>';
+  }
+
+  updateEventCountdown();
+  if (!eventCountdownTimer) eventCountdownTimer = setInterval(updateEventCountdown, 1000);
+}
+
+function updateEventCountdown() {
+  const e = eventState?.event || {};
+  const now = Date.now();
+  let target = null;
+  let prefix = '';
+  if (e.status === 'upcoming' && e.startAt) { target = Date.parse(e.startAt); prefix = 'Bắt đầu sau: '; }
+  if (e.status === 'active' && e.endAt) { target = Date.parse(e.endAt); prefix = 'Kết thúc sau: '; }
+  if (!target || !Number.isFinite(target)) {
+    $('eventCountdown').textContent = e.status === 'active' ? 'Event đang diễn ra.' : (e.message || '');
+    return;
+  }
+  const ms = Math.max(0, target - now);
+  const days = Math.floor(ms / 86400000);
+  const hours = Math.floor((ms % 86400000) / 3600000);
+  const minutes = Math.floor((ms % 3600000) / 60000);
+  const seconds = Math.floor((ms % 60000) / 1000);
+  $('eventCountdown').textContent = `${prefix}${days ? `${days} ngày ` : ''}${String(hours).padStart(2,'0')}:${String(minutes).padStart(2,'0')}:${String(seconds).padStart(2,'0')}`;
+}
+
 function isPrivilegedProfile() {
   return profile?.type === 'user' && (profile.isAdmin || profile.isVip);
 }
@@ -1192,6 +1547,14 @@ function renderRoleBadges(user) {
   const badges = [];
   if (user?.isAdmin) badges.push('<span class="role-badge role-admin">🛡️ ADMIN</span>');
   if (user?.isVip) badges.push('<span class="role-badge role-vip">💎 VIP</span>');
+  return badges.join(' ');
+}
+
+function renderEventRoleBadges(user) {
+  const badges = [];
+  if (user?.isManager) badges.push('<span class="role-badge role-manager">🌙 TEA MANAGER</span>');
+  if (user?.isStaff) badges.push('<span class="role-badge role-staff">🍃 TEA STAFF</span>');
+  if (user?.isTeaBlackWhite) badges.push('<span class="role-badge role-tea-black-white">🍵 TEA BLACK WHITE</span>');
   return badges.join(' ');
 }
 

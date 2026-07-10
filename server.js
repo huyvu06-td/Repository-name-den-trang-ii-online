@@ -21,6 +21,10 @@ const MAX_AVATAR_BYTES = 256 * 1024;
 const MAX_ADMIN_LOGS = 300;
 const MAX_BATTLE_LOGS = 300;
 const MAX_MATCH_HISTORY = 50;
+const MAX_TOKEN_TRANSACTIONS = 1000;
+const MAX_EVENT_MATCHES = 300;
+const MAX_EVENT_WAGER = 250000;
+const DEFAULT_EVENT_NAME = 'Đen Trắng Trong Tách Trà Có Trăng Và Sao';
 const PASSWORD_MIN_LENGTH = 4;
 const PASSWORD_MAX_LENGTH = 12;
 const USE_POSTGRES = !!process.env.DATABASE_URL;
@@ -40,16 +44,34 @@ let db = null;
 function defaultSettings() {
   return {
     leaderboardPublic: true,
-    matchLogPublic: true
+    matchLogPublic: true,
+    eventEnabled: false,
+    eventName: DEFAULT_EVENT_NAME,
+    eventStartAt: '',
+    eventEndAt: '',
+    eventMaxBet: MAX_EVENT_WAGER,
+    seasonFund: 0
   };
 }
 
 function normalizeSettings(settings) {
   const defaults = defaultSettings();
   const source = settings && typeof settings === 'object' ? settings : {};
+  const rawMaxBet = Number(source.eventMaxBet);
+  const rawFund = Number(source.seasonFund);
   return {
     leaderboardPublic: typeof source.leaderboardPublic === 'boolean' ? source.leaderboardPublic : defaults.leaderboardPublic,
-    matchLogPublic: typeof source.matchLogPublic === 'boolean' ? source.matchLogPublic : defaults.matchLogPublic
+    matchLogPublic: typeof source.matchLogPublic === 'boolean' ? source.matchLogPublic : defaults.matchLogPublic,
+    eventEnabled: typeof source.eventEnabled === 'boolean' ? source.eventEnabled : defaults.eventEnabled,
+    eventName: (() => {
+      const cleaned = cleanText(source.eventName || '', 60);
+      if (!cleaned || ['Đen Trắng Event', 'Đen Trắng'].includes(cleaned)) return defaults.eventName;
+      return cleaned;
+    })(),
+    eventStartAt: cleanText(source.eventStartAt || '', 40),
+    eventEndAt: cleanText(source.eventEndAt || '', 40),
+    eventMaxBet: Number.isInteger(rawMaxBet) ? Math.max(1, Math.min(rawMaxBet, MAX_EVENT_WAGER)) : defaults.eventMaxBet,
+    seasonFund: Number.isSafeInteger(rawFund) ? Math.max(0, rawFund) : defaults.seasonFund
   };
 }
 
@@ -81,6 +103,10 @@ async function ensurePostgresSchema() {
       password_hash TEXT NOT NULL,
       is_admin BOOLEAN DEFAULT FALSE,
       is_vip BOOLEAN DEFAULT FALSE,
+      is_staff BOOLEAN DEFAULT FALSE,
+      is_manager BOOLEAN DEFAULT FALSE,
+      is_tea_black_white BOOLEAN DEFAULT FALSE,
+      token_balance BIGINT DEFAULT 0,
       is_locked BOOLEAN DEFAULT FALSE,
       lock_reason TEXT DEFAULT '',
       locked_at TEXT DEFAULT '',
@@ -126,9 +152,24 @@ async function ensurePostgresSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS token_transactions (
+      id TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS event_matches (
+      id TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
   `);
 
   const alters = [
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_staff BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_manager BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_tea_black_white BOOLEAN DEFAULT FALSE`,
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS token_balance BIGINT DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS is_locked BOOLEAN DEFAULT FALSE`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_reason TEXT DEFAULT ''`,
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_at TEXT DEFAULT ''`,
@@ -169,6 +210,10 @@ function userFromRow(row) {
     passwordHash: row.password_hash,
     isAdmin: !!row.is_admin,
     isVip: !!row.is_vip,
+    isStaff: !!row.is_staff,
+    isManager: !!row.is_manager,
+    isTeaBlackWhite: !!row.is_tea_black_white,
+    tokenBalance: Number(row.token_balance || 0),
     isLocked: !!row.is_locked,
     lockReason: row.lock_reason || '',
     lockedAt: row.locked_at || '',
@@ -207,6 +252,8 @@ async function loadDbFromPostgres() {
     if (r.data && typeof r.data === 'object' && Object.keys(r.data).length) return r.data;
     return { id: r.id, at: isoFromDb(r.created_at), ip: r.ip, accounts: r.accounts || [] };
   }).filter(Boolean);
+  let tokenTransactions = (await pgPool.query('SELECT data FROM token_transactions ORDER BY created_at ASC LIMIT $1', [MAX_TOKEN_TRANSACTIONS])).rows.map(r => r.data).filter(Boolean);
+  let eventMatches = (await pgPool.query('SELECT data FROM event_matches ORDER BY created_at ASC LIMIT $1', [MAX_EVENT_MATCHES])).rows.map(r => r.data).filter(Boolean);
 
   const settingsRow = await pgPool.query("SELECT value FROM app_settings WHERE key = 'settings' LIMIT 1");
   const settings = normalizeSettings(settingsRow.rows[0]?.value);
@@ -220,7 +267,16 @@ async function loadDbFromPostgres() {
     battleLogs = Array.isArray(fileDb.battleLogs) ? fileDb.battleLogs : battleLogs;
     fraudAlerts = Array.isArray(fileDb.fraudAlerts) ? fileDb.fraudAlerts : fraudAlerts;
     if (users.length) {
-      const imported = { users, sessions, adminLogs, battleLogs, fraudAlerts, settings: normalizeSettings(fileDb.settings) };
+      const imported = {
+        users,
+        sessions,
+        adminLogs,
+        battleLogs,
+        fraudAlerts,
+        tokenTransactions: Array.isArray(fileDb.tokenTransactions) ? fileDb.tokenTransactions : tokenTransactions,
+        eventMatches: Array.isArray(fileDb.eventMatches) ? fileDb.eventMatches : eventMatches,
+        settings: normalizeSettings(fileDb.settings)
+      };
       migrateDb(imported);
       await saveDbToPostgres(imported);
       console.log(`Đã nhập ${users.length} tài khoản từ file JSON cũ sang Neon.`);
@@ -228,10 +284,10 @@ async function loadDbFromPostgres() {
     }
   }
 
-  const data = { users, sessions, adminLogs, battleLogs, fraudAlerts, settings };
+  const data = { users, sessions, adminLogs, battleLogs, fraudAlerts, tokenTransactions, eventMatches, settings };
   if (!data.users.some(u => u && u.isAdmin)) {
-    const adminUsername = process.env.ADMIN_USERNAME || 'xhuyvu';
-    const adminPassword = process.env.ADMIN_PASSWORD || 'xhuyvu123';
+    const adminUsername = process.env.ADMIN_USERNAME || 'admin';
+    const adminPassword = process.env.ADMIN_PASSWORD || 'admin123';
     const adminDisplayName = process.env.ADMIN_DISPLAY_NAME || 'Admin';
     data.users.push(makeUser(adminUsername, adminPassword, adminDisplayName, true));
     console.log(`Đã tạo admin mặc định trong Neon: ${adminUsername} / ${adminPassword}`);
@@ -287,11 +343,11 @@ async function saveDbToPostgres(data) {
       ensureUserFields(user);
       await client.query(`
         INSERT INTO users (
-          id, username, display_name, salt, password_hash, is_admin, is_vip, is_locked,
-          lock_reason, locked_at, locked_by, locked_ip, avatar, current_win_streak,
-          best_win_streak, last_ip, ip_history, recent_games, match_history, created_at, updated_at
+          id, username, display_name, salt, password_hash, is_admin, is_vip, is_staff, is_manager, is_tea_black_white,
+          token_balance, is_locked, lock_reason, locked_at, locked_by, locked_ip, avatar,
+          current_win_streak, best_win_streak, last_ip, ip_history, recent_games, match_history, created_at, updated_at
         ) VALUES (
-          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19::jsonb,$20,NOW()
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22::jsonb,$23::jsonb,$24,NOW()
         )
         ON CONFLICT (id) DO UPDATE SET
           username = EXCLUDED.username,
@@ -300,6 +356,10 @@ async function saveDbToPostgres(data) {
           password_hash = EXCLUDED.password_hash,
           is_admin = EXCLUDED.is_admin,
           is_vip = EXCLUDED.is_vip,
+          is_staff = EXCLUDED.is_staff,
+          is_manager = EXCLUDED.is_manager,
+          is_tea_black_white = EXCLUDED.is_tea_black_white,
+          token_balance = EXCLUDED.token_balance,
           is_locked = EXCLUDED.is_locked,
           lock_reason = EXCLUDED.lock_reason,
           locked_at = EXCLUDED.locked_at,
@@ -321,6 +381,10 @@ async function saveDbToPostgres(data) {
         user.passwordHash,
         !!user.isAdmin,
         !!user.isVip,
+        !!user.isStaff,
+        !!user.isManager,
+        !!user.isTeaBlackWhite,
+        Number(user.tokenBalance || 0),
         !!user.isLocked,
         user.lockReason || '',
         user.lockedAt || '',
@@ -377,6 +441,16 @@ async function saveDbToPostgres(data) {
         VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,NOW())
         ON CONFLICT (id) DO UPDATE SET ip = EXCLUDED.ip, accounts = EXCLUDED.accounts, data = EXCLUDED.data, updated_at = NOW()
       `, [alert.id || crypto.randomUUID(), alert.ip || '', JSON.stringify(alert.accounts || []), JSON.stringify(alert), alert.at || new Date().toISOString()]);
+    }
+
+    await client.query('DELETE FROM token_transactions');
+    for (const entry of (Array.isArray(data.tokenTransactions) ? data.tokenTransactions.slice(-MAX_TOKEN_TRANSACTIONS) : [])) {
+      await client.query('INSERT INTO token_transactions (id, data, created_at) VALUES ($1,$2::jsonb,$3) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [entry.id || crypto.randomUUID(), JSON.stringify(entry), entry.at || new Date().toISOString()]);
+    }
+
+    await client.query('DELETE FROM event_matches');
+    for (const match of (Array.isArray(data.eventMatches) ? data.eventMatches.slice(-MAX_EVENT_MATCHES) : [])) {
+      await client.query('INSERT INTO event_matches (id, data, created_at, updated_at) VALUES ($1,$2::jsonb,$3,NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()', [match.id || crypto.randomUUID(), JSON.stringify(match), match.createdAt || match.at || new Date().toISOString()]);
     }
 
     await client.query('COMMIT');
@@ -548,7 +622,10 @@ function buildAccountsBackup() {
       version: accountData.version || 1,
       updatedAt: accountData.updatedAt || new Date().toISOString(),
       users: Array.isArray(accountData.users) ? accountData.users.map((u) => { const clean = { ...u }; delete clean.background; return clean; }) : [],
-      sessions: Array.isArray(accountData.sessions) ? accountData.sessions : []
+      sessions: Array.isArray(accountData.sessions) ? accountData.sessions : [],
+      settings: normalizeSettings(db.settings),
+      tokenTransactions: Array.isArray(db.tokenTransactions) ? db.tokenTransactions.slice(-MAX_TOKEN_TRANSACTIONS) : [],
+      eventMatches: Array.isArray(db.eventMatches) ? db.eventMatches.slice(-MAX_EVENT_MATCHES) : []
     }
   };
 }
@@ -600,7 +677,13 @@ function normalizeImportedAccounts(raw) {
       lastUsedAt: s.lastUsedAt || new Date().toISOString()
     }));
 
-  return { users, sessions: cleanedSessions };
+  return {
+    users,
+    sessions: cleanedSessions,
+    settings: normalizeSettings(source.settings || raw?.settings),
+    tokenTransactions: Array.isArray(source.tokenTransactions) ? source.tokenTransactions.slice(-MAX_TOKEN_TRANSACTIONS) : [],
+    eventMatches: Array.isArray(source.eventMatches) ? source.eventMatches.slice(-MAX_EVENT_MATCHES) : []
+  };
 }
 
 function closeAllRoomsForRestore(message) {
@@ -613,6 +696,10 @@ function migrateDb(data) {
   if (!Array.isArray(data.sessions)) data.sessions = [];
   if (!Array.isArray(data.battleLogs)) data.battleLogs = [];
   if (!Array.isArray(data.fraudAlerts)) data.fraudAlerts = [];
+  if (!Array.isArray(data.tokenTransactions)) data.tokenTransactions = [];
+  if (!Array.isArray(data.eventMatches)) data.eventMatches = [];
+  data.tokenTransactions = data.tokenTransactions.slice(-MAX_TOKEN_TRANSACTIONS);
+  data.eventMatches = data.eventMatches.slice(-MAX_EVENT_MATCHES);
   data.settings = normalizeSettings(data.settings);
   for (const user of data.users) ensureUserFields(user);
 }
@@ -625,6 +712,11 @@ function ensureUserFields(user) {
   if (!Array.isArray(user.ipHistory)) user.ipHistory = [];
   if (typeof user.lastIp !== 'string') user.lastIp = '';
   if (typeof user.isVip !== 'boolean') user.isVip = false;
+  if (typeof user.isStaff !== 'boolean') user.isStaff = false;
+  if (typeof user.isManager !== 'boolean') user.isManager = false;
+  if (typeof user.isTeaBlackWhite !== 'boolean') user.isTeaBlackWhite = false;
+  const balance = Number(user.tokenBalance || 0);
+  user.tokenBalance = Number.isSafeInteger(balance) ? Math.max(0, balance) : 0;
   if (typeof user.isLocked !== 'boolean') user.isLocked = false;
   if (typeof user.lockReason !== 'string') user.lockReason = '';
   if (typeof user.lockedAt !== 'string') user.lockedAt = '';
@@ -681,7 +773,7 @@ function slimRoundForStorage(round) {
   };
 }
 
-function makeUser(username, password, displayName, isAdmin = false, isVip = false) {
+function makeUser(username, password, displayName, isAdmin = false, isVip = false, isStaff = false, isManager = false, isTeaBlackWhite = false) {
   const salt = crypto.randomBytes(16).toString('hex');
   return {
     id: crypto.randomUUID(),
@@ -691,6 +783,10 @@ function makeUser(username, password, displayName, isAdmin = false, isVip = fals
     passwordHash: hashPassword(password, salt),
     isAdmin: !!isAdmin,
     isVip: !!isVip,
+    isStaff: !!isStaff,
+    isManager: !!isManager,
+    isTeaBlackWhite: !!isTeaBlackWhite,
+    tokenBalance: 0,
     isLocked: false,
     lockReason: '',
     lockedAt: '',
@@ -999,6 +1095,10 @@ function safeUser(user) {
     displayName: user.displayName,
     isAdmin: !!user.isAdmin,
     isVip: !!user.isVip,
+    isStaff: !!user.isStaff,
+    isManager: !!user.isManager,
+    isTeaBlackWhite: !!user.isTeaBlackWhite,
+    tokenBalance: Number(user.tokenBalance || 0),
     isLocked: !!user.isLocked,
     lockReason: user.lockReason || '',
     lockedAt: user.lockedAt || '',
@@ -1013,6 +1113,7 @@ function safeUser(user) {
 }
 
 function roleBadgesForUser(user) {
+  // Tea Staff/Tea Manager là role riêng của event, không tạo quyền hay huy hiệu ngoài event.
   const badges = [];
   if (user?.isAdmin) badges.push({ type: 'admin', icon: '🛡️', label: 'ADMIN' });
   if (user?.isVip) badges.push({ type: 'vip', icon: '💎', label: 'VIP' });
@@ -1074,6 +1175,10 @@ function miniUser(user) {
     avatar: user.avatar || '',
     isAdmin: !!user.isAdmin,
     isVip: !!user.isVip,
+    isStaff: !!user.isStaff,
+    isManager: !!user.isManager,
+    isTeaBlackWhite: !!user.isTeaBlackWhite,
+    tokenBalance: Number(user.tokenBalance || 0),
     isLocked: !!user.isLocked,
     lockReason: user.lockReason || '',
     roleBadges: roleBadgesForUser(user),
@@ -1101,6 +1206,10 @@ function getLeaderboard(limit = 20) {
         avatar: u.avatar || '',
         isAdmin: !!u.isAdmin,
         isVip: !!u.isVip,
+        isStaff: !!u.isStaff,
+        isManager: !!u.isManager,
+        isTeaBlackWhite: !!u.isTeaBlackWhite,
+        tokenBalance: Number(u.tokenBalance || 0),
         isLocked: !!u.isLocked,
         roleBadges: roleBadgesForUser(u),
         currentWinStreak: u.currentWinStreak || 0,
@@ -1125,6 +1234,244 @@ function badgeForAccount(accountId) {
   return item ? item.badge : null;
 }
 
+function canGrantTokens(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager || userOrProfile.isStaff)); // Chỉ dùng trong tính năng event
+}
+
+function canGrantTeaBlackWhite(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager || userOrProfile.isStaff));
+}
+
+function canRemoveTeaBlackWhite(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
+}
+
+function canManageEvent(userOrProfile) {
+  return !!(userOrProfile && userOrProfile.isAdmin);
+}
+
+function canViewSeasonFund(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
+}
+
+function canDeductTeaCoins(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
+}
+
+function canRenamePlayers(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
+}
+
+function eventTimeState(now = Date.now()) {
+  const settings = appSettings();
+  const startMs = settings.eventStartAt ? Date.parse(settings.eventStartAt) : NaN;
+  const endMs = settings.eventEndAt ? Date.parse(settings.eventEndAt) : NaN;
+  let status = 'inactive';
+  let message = 'Event hiện đang tắt.';
+  let active = false;
+
+  if (settings.eventEnabled) {
+    if (Number.isFinite(startMs) && now < startMs) {
+      status = 'upcoming';
+      message = 'Event chưa bắt đầu.';
+    } else if (Number.isFinite(endMs) && now >= endMs) {
+      status = 'ended';
+      message = 'Event đã kết thúc.';
+    } else {
+      status = 'active';
+      message = 'Event đang diễn ra.';
+      active = true;
+    }
+  }
+
+  return {
+    active,
+    status,
+    message,
+    serverTime: new Date(now).toISOString(),
+    startAt: settings.eventStartAt || '',
+    endAt: settings.eventEndAt || ''
+  };
+}
+
+function getTokenLeaderboard(limit = 50) {
+  return db.users
+    .map((u) => {
+      ensureUserFields(u);
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: u.displayName,
+        avatar: u.avatar || '',
+        isAdmin: !!u.isAdmin,
+        isVip: !!u.isVip,
+        isStaff: !!u.isStaff,
+        isManager: !!u.isManager,
+        isTeaBlackWhite: !!u.isTeaBlackWhite,
+        roleBadges: roleBadgesForUser(u),
+        tokenBalance: Number(u.tokenBalance || 0)
+      };
+    })
+    .filter(u => !getUserById(u.id)?.isLocked)
+    .sort((a, b) => (b.tokenBalance - a.tokenBalance) || a.displayName.localeCompare(b.displayName, 'vi'))
+    .slice(0, Math.max(1, Math.min(Number(limit) || 50, 100)))
+    .map((u, index) => ({ ...u, rank: index + 1 }));
+}
+
+function getTeaBlackWhiteLeaderboard(limit = 50) {
+  return db.users
+    .map((u) => {
+      ensureUserFields(u);
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: u.displayName,
+        avatar: u.avatar || '',
+        isAdmin: !!u.isAdmin,
+        isVip: !!u.isVip,
+        isStaff: !!u.isStaff,
+        isManager: !!u.isManager,
+        isTeaBlackWhite: !!u.isTeaBlackWhite,
+        roleBadges: roleBadgesForUser(u),
+        tokenBalance: Number(u.tokenBalance || 0)
+      };
+    })
+    .filter(u => u.isTeaBlackWhite && !getUserById(u.id)?.isLocked)
+    .sort((a, b) => (b.tokenBalance - a.tokenBalance) || a.displayName.localeCompare(b.displayName, 'vi'))
+    .slice(0, Math.max(1, Math.min(Number(limit) || 50, 100)))
+    .map((u, index) => ({ ...u, rank: index + 1 }));
+}
+
+function tokenActor(socket) {
+  const profile = currentProfile(socket);
+  return {
+    accountId: profile?.id || null,
+    username: profile?.username || 'system',
+    displayName: profile?.displayName || 'Hệ thống',
+    isAdmin: !!profile?.isAdmin,
+    isManager: !!profile?.isManager,
+    isStaff: !!profile?.isStaff,
+    role: profile?.isAdmin ? 'ADMIN' : profile?.isManager ? 'TEA MANAGER' : profile?.isStaff ? 'TEA STAFF' : 'SYSTEM'
+  };
+}
+
+function addTokenTransaction(type, data = {}, socket = null) {
+  if (!Array.isArray(db.tokenTransactions)) db.tokenTransactions = [];
+  const entry = {
+    id: crypto.randomUUID(),
+    at: new Date().toISOString(),
+    type: cleanText(type, 40),
+    actor: data.actor || tokenActor(socket),
+    target: data.target || null,
+    amount: Number(data.amount || 0),
+    balanceAfter: data.balanceAfter === undefined ? null : Number(data.balanceAfter),
+    roomCode: cleanText(data.roomCode || '', 12),
+    reason: cleanText(data.reason || '', 160),
+    public: !!data.public,
+    details: data.details && typeof data.details === 'object' ? sanitizeLogDetails(data.details) : {}
+  };
+  db.tokenTransactions.push(entry);
+  db.tokenTransactions = db.tokenTransactions.slice(-MAX_TOKEN_TRANSACTIONS);
+  return entry;
+}
+
+function publicGrantFeed(limit = 50) {
+  return (Array.isArray(db.tokenTransactions) ? db.tokenTransactions : [])
+    .filter(t => ['grant', 'deduct'].includes(t?.type) && t.public)
+    .slice(-Math.max(1, Math.min(Number(limit) || 50, 100)))
+    .reverse();
+}
+
+function eventAuditFeed(limit = 100) {
+  return (Array.isArray(db.tokenTransactions) ? db.tokenTransactions : [])
+    .filter(t => ['grant', 'deduct', 'rename', 'tea_role_grant', 'tea_role_revoke', 'wager_lock', 'wager_payout', 'wager_refund', 'season_fee'].includes(t?.type))
+    .slice(-Math.max(1, Math.min(Number(limit) || 100, 200)))
+    .reverse();
+}
+
+function eventStatePayload(socket) {
+  const profile = currentProfile(socket);
+  const user = profile?.id ? getUserById(profile.id) : null;
+  const time = eventTimeState();
+  const settings = appSettings();
+  const viewFund = canViewSeasonFund(profile);
+  return {
+    event: {
+      name: settings.eventName,
+      enabled: !!settings.eventEnabled,
+      active: time.active,
+      status: time.status,
+      message: time.message,
+      serverTime: time.serverTime,
+      startAt: time.startAt,
+      endAt: time.endAt,
+      maxBet: Math.min(Number(settings.eventMaxBet || MAX_EVENT_WAGER), MAX_EVENT_WAGER),
+      feePercent: 5,
+      seasonFund: viewFund ? Number(settings.seasonFund || 0) : null
+    },
+    me: profile ? {
+      id: profile.id,
+      username: profile.username,
+      displayName: profile.displayName,
+      tokenBalance: Number(user?.tokenBalance || 0),
+      canGrant: canGrantTokens(profile),
+      canDeduct: canDeductTeaCoins(profile),
+      canViewFund: viewFund,
+      canRename: canRenamePlayers(profile),
+      canGrantTeaBlackWhite: canGrantTeaBlackWhite(profile),
+      canRemoveTeaBlackWhite: canRemoveTeaBlackWhite(profile),
+      isTeaBlackWhite: !!user?.isTeaBlackWhite,
+      canManage: canManageEvent(profile)
+    } : null,
+    tokenLeaderboard: getTokenLeaderboard(50),
+    teaBlackWhiteLeaderboard: getTeaBlackWhiteLeaderboard(50),
+    grantFeed: publicGrantFeed(50),
+    auditFeed: viewFund ? eventAuditFeed(100) : []
+  };
+}
+
+function emitEventStateToSocket(socket) {
+  socket.emit('eventState', eventStatePayload(socket));
+}
+
+function broadcastEventState() {
+  io.sockets.sockets.forEach((s) => emitEventStateToSocket(s));
+}
+
+function findEventMatchByRoom(roomCode) {
+  if (!Array.isArray(db.eventMatches)) db.eventMatches = [];
+  return db.eventMatches.find(m => m?.roomCode === roomCode && m.status === 'running') || null;
+}
+
+function reconcileInterruptedEventMatches() {
+  if (!Array.isArray(db.eventMatches)) db.eventMatches = [];
+  let changed = false;
+  for (const match of db.eventMatches) {
+    if (!match || match.status !== 'running' || match.refundedAt) continue;
+    const wager = Number(match.wager || 0);
+    if (!Number.isSafeInteger(wager) || wager <= 0) continue;
+    for (const player of (match.players || [])) {
+      const user = getUserById(player.accountId);
+      if (!user) continue;
+      ensureUserFields(user);
+      user.tokenBalance += wager;
+      addTokenTransaction('wager_refund', {
+        actor: { accountId: null, username: 'system', displayName: 'Hệ thống', role: 'SYSTEM' },
+        target: { accountId: user.id, username: user.username, displayName: user.displayName },
+        amount: wager,
+        balanceAfter: user.tokenBalance,
+        roomCode: match.roomCode,
+        reason: 'Hoàn cược tự động vì server đã khởi động lại khi ván đang diễn ra.'
+      });
+    }
+    match.status = 'refunded';
+    match.refundedAt = new Date().toISOString();
+    match.refundReason = 'server_restart';
+    changed = true;
+  }
+  if (changed) saveDb();
+}
+
 
 function adminUserSummary(user) {
   ensureUserFields(user);
@@ -1135,6 +1482,10 @@ function adminUserSummary(user) {
     displayName: user.displayName,
     isAdmin: !!user.isAdmin,
     isVip: !!user.isVip,
+    isStaff: !!user.isStaff,
+    isManager: !!user.isManager,
+    isTeaBlackWhite: !!user.isTeaBlackWhite,
+    tokenBalance: Number(user.tokenBalance || 0),
     isLocked: !!user.isLocked,
     lockReason: user.lockReason || '',
     lockedAt: user.lockedAt || '',
@@ -1236,6 +1587,9 @@ function summaryForSocket(summary, socket) {
   const copy = JSON.parse(JSON.stringify(summary || {}));
   copy.matchLogVisible = canViewMatchLog;
   copy.matchLogPublic = !!settings.matchLogPublic;
+  if (copy.eventSettlement && !canViewSeasonFund(currentProfile(socket))) {
+    delete copy.eventSettlement.seasonFundAfter;
+  }
   if (!canViewMatchLog) {
     copy.rounds = [];
     copy.matchLogMessage = 'Log sau trận đấu đang được admin tắt. Chỉ VIP/Admin mới xem được chi tiết từng vòng.';
@@ -1387,6 +1741,10 @@ function profileForPlayer(socket) {
     avatar: profile.avatar || '',
     isAdmin: !!profile.isAdmin,
     isVip: !!profile.isVip,
+    isStaff: !!profile.isStaff,
+    isManager: !!profile.isManager,
+    isTeaBlackWhite: !!profile.isTeaBlackWhite,
+    tokenBalance: Number(profile.tokenBalance || 0),
     roleBadges: profile.roleBadges || [],
     ip: getClientIp(socket)
   };
@@ -1418,6 +1776,14 @@ function publicRoom(room, viewerSeat = null) {
     firstSeat: room.firstSeat,
     lastWinnerSeat: room.lastWinnerSeat,
     phase: room.phase,
+    isEvent: !!room.isEvent,
+    event: room.isEvent ? {
+      wager: Number(room.wager || 0),
+      pot: Number(room.wager || 0) * 2,
+      estimatedFee: Math.floor(Number(room.wager || 0) * 2 * 0.05),
+      estimatedPrize: Number(room.wager || 0) * 2 - Math.floor(Number(room.wager || 0) * 2 * 0.05),
+      wagerLocked: !!room.wagerLocked
+    } : null,
     players: room.players.map((p, idx) => ({
       seat: idx,
       name: p?.name || null,
@@ -1425,6 +1791,9 @@ function publicRoom(room, viewerSeat = null) {
       badge: p?.accountId ? badgeForAccount(p.accountId) : null,
       isAdmin: !!p?.isAdmin,
       isVip: !!p?.isVip,
+      isStaff: !!p?.isStaff,
+      isManager: !!p?.isManager,
+      isTeaBlackWhite: !!p?.isTeaBlackWhite,
       roleBadges: p?.roleBadges || [],
       effectType: roleEffectType(p),
             connected: !!p?.connected,
@@ -1495,6 +1864,9 @@ function replaceSeatSocket(room, seat, socket, reasonText = 'đăng nhập lại
       p.avatar = user.avatar || '';
       p.isAdmin = !!user.isAdmin;
       p.isVip = !!user.isVip;
+      p.isStaff = !!user.isStaff;
+      p.isManager = !!user.isManager;
+      p.isTeaBlackWhite = !!user.isTeaBlackWhite;
       p.roleBadges = roleBadgesForUser(user);
     }
   }
@@ -1562,6 +1934,167 @@ function finalWinnerSeat(room) {
   return null;
 }
 
+function validateEventWager(value) {
+  const settings = appSettings();
+  const wager = Number(value);
+  const maxBet = Math.min(Number(settings.eventMaxBet || MAX_EVENT_WAGER), MAX_EVENT_WAGER);
+  if (!Number.isSafeInteger(wager) || wager < 1) return { ok: false, error: 'Mức cược TeaCoin phải là số nguyên dương.' };
+  if (wager > maxBet || wager > MAX_EVENT_WAGER) return { ok: false, error: `Mức cược tối đa là ${maxBet.toLocaleString('vi-VN')} TeaCoin.` };
+  return { ok: true, wager, maxBet };
+}
+
+function lockEventWagers(room) {
+  if (!room?.isEvent) return { ok: true };
+  if (room.wagerLocked) return { ok: true };
+  const time = eventTimeState();
+  if (!time.active) return { ok: false, error: `Không thể bắt đầu: ${time.message}` };
+  const checked = validateEventWager(room.wager);
+  if (!checked.ok) return checked;
+  if (!room.players[0] || !room.players[1]) return { ok: false, error: 'Cần đủ 2 người để khóa cược.' };
+
+  const users = room.players.map(p => getUserById(p?.accountId));
+  if (users.some(u => !u)) return { ok: false, error: 'Không tìm thấy tài khoản của một người chơi.' };
+  for (const user of users) {
+    ensureUserFields(user);
+    if (user.tokenBalance < checked.wager) {
+      return { ok: false, error: `${user.displayName} không đủ ${checked.wager.toLocaleString('vi-VN')} TeaCoin để bắt đầu.` };
+    }
+  }
+
+  const matchId = crypto.randomUUID();
+  users.forEach((user) => {
+    user.tokenBalance -= checked.wager;
+    addTokenTransaction('wager_lock', {
+      actor: { accountId: user.id, username: user.username, displayName: user.displayName, role: 'PLAYER' },
+      target: { accountId: user.id, username: user.username, displayName: user.displayName },
+      amount: -checked.wager,
+      balanceAfter: user.tokenBalance,
+      roomCode: room.code,
+      reason: 'Khóa TeaCoin tham gia phòng cược.'
+    });
+  });
+
+  room.wagerLocked = true;
+  room.eventSettled = false;
+  room.eventMatchId = matchId;
+  const match = {
+    id: matchId,
+    roomCode: room.code,
+    status: 'running',
+    wager: checked.wager,
+    pot: checked.wager * 2,
+    feePercent: 5,
+    createdAt: new Date().toISOString(),
+    players: room.players.map(p => ({ accountId: p.accountId, username: p.username, displayName: p.name }))
+  };
+  if (!Array.isArray(db.eventMatches)) db.eventMatches = [];
+  db.eventMatches.push(match);
+  db.eventMatches = db.eventMatches.slice(-MAX_EVENT_MATCHES);
+  saveDb();
+  room.players.forEach(p => socketsForUser(p.accountId).forEach(sendProfile));
+  broadcastEventState();
+  return { ok: true };
+}
+
+function refundEventWagers(room, reason = 'Hoàn cược') {
+  if (!room?.isEvent || !room.wagerLocked || room.eventSettled) return null;
+  const wager = Number(room.wager || 0);
+  if (!Number.isSafeInteger(wager) || wager <= 0) return null;
+  const refunded = [];
+  room.players.forEach((p) => {
+    const user = getUserById(p?.accountId);
+    if (!user) return;
+    ensureUserFields(user);
+    user.tokenBalance += wager;
+    refunded.push({ accountId: user.id, username: user.username, displayName: user.displayName, amount: wager });
+    addTokenTransaction('wager_refund', {
+      actor: { accountId: null, username: 'system', displayName: 'Hệ thống', role: 'SYSTEM' },
+      target: { accountId: user.id, username: user.username, displayName: user.displayName },
+      amount: wager,
+      balanceAfter: user.tokenBalance,
+      roomCode: room.code,
+      reason
+    });
+  });
+  room.eventSettled = true;
+  room.eventSettlement = { type: 'refund', wager, refunded, reason };
+  const match = db.eventMatches.find(m => m?.id === room.eventMatchId) || findEventMatchByRoom(room.code);
+  if (match) {
+    match.status = 'refunded';
+    match.refundedAt = new Date().toISOString();
+    match.refundReason = reason;
+  }
+  saveDb();
+  room.players.forEach(p => p?.accountId && socketsForUser(p.accountId).forEach(sendProfile));
+  broadcastEventState();
+  return room.eventSettlement;
+}
+
+function settleEventWager(room, winnerSeat, reason = '') {
+  if (!room?.isEvent || !room.wagerLocked || room.eventSettled) return room?.eventSettlement || null;
+  const wager = Number(room.wager || 0);
+  const totalPot = wager * 2;
+  const match = db.eventMatches.find(m => m?.id === room.eventMatchId) || findEventMatchByRoom(room.code);
+
+  if (winnerSeat === null || winnerSeat === undefined) {
+    return refundEventWagers(room, reason || 'Ván cược kết thúc hòa, hoàn đủ TeaCoin cho hai người chơi.');
+  }
+
+  const winnerPlayer = room.players[winnerSeat];
+  const winner = getUserById(winnerPlayer?.accountId);
+  if (!winner) return refundEventWagers(room, 'Không tìm thấy tài khoản người thắng, hệ thống hoàn cược.');
+  ensureUserFields(winner);
+  const fee = Math.floor(totalPot * 0.05);
+  const prize = totalPot - fee;
+  winner.tokenBalance += prize;
+  const settings = appSettings();
+  settings.seasonFund = Number(settings.seasonFund || 0) + fee;
+  db.settings = settings;
+
+  addTokenTransaction('wager_payout', {
+    actor: { accountId: null, username: 'system', displayName: 'Hệ thống', role: 'SYSTEM' },
+    target: { accountId: winner.id, username: winner.username, displayName: winner.displayName },
+    amount: prize,
+    balanceAfter: winner.tokenBalance,
+    roomCode: room.code,
+    reason: 'Trả thưởng phòng cược sau khi trừ 5% phí quỹ mùa.',
+    details: { wager, totalPot, fee, prize }
+  });
+  addTokenTransaction('season_fee', {
+    actor: { accountId: null, username: 'system', displayName: 'Hệ thống', role: 'SYSTEM' },
+    amount: fee,
+    roomCode: room.code,
+    reason: '5% phí cược chuyển vào quỹ mùa.',
+    details: { seasonFundAfter: settings.seasonFund }
+  });
+
+  room.eventSettled = true;
+  room.eventSettlement = {
+    type: 'winner',
+    wager,
+    totalPot,
+    fee,
+    prize,
+    winnerSeat,
+    winnerName: winner.displayName,
+    winnerUsername: winner.username,
+    seasonFundAfter: settings.seasonFund
+  };
+  if (match) {
+    match.status = 'completed';
+    match.completedAt = new Date().toISOString();
+    match.winnerSeat = winnerSeat;
+    match.winnerAccountId = winner.id;
+    match.fee = fee;
+    match.prize = prize;
+    match.reason = reason;
+  }
+  saveDb();
+  room.players.forEach(p => p?.accountId && socketsForUser(p.accountId).forEach(sendProfile));
+  broadcastEventState();
+  return room.eventSettlement;
+}
+
 function finalSummary(room, reason = '') {
   const winnerSeat = finalWinnerSeat(room);
   const w0 = room.players[0].wins;
@@ -1570,7 +2103,12 @@ function finalSummary(room, reason = '') {
     roomCode: room.code,
     at: new Date().toISOString(),
     reason,
+    isEvent: !!room.isEvent,
+    eventSettlement: room.eventSettlement || null,
     finalScore: `${w0}-${w1}`,
+    isEvent: !!room.isEvent,
+    wager: room.isEvent ? Number(room.wager || 0) : 0,
+    eventSettlement: room.eventSettlement || null,
     winnerSeat,
     winnerName: winnerSeat === null ? 'Hòa' : room.players[winnerSeat].name,
     players: room.players.map((p, seat) => ({
@@ -1682,6 +2220,8 @@ function finishGame(room, reason = '') {
   if (winnerSeat === null) room.log.push(`Chung cuộc hòa ${w0}-${w1}`);
   else room.log.push(`${room.players[winnerSeat].name} thắng chung cuộc ${w0}-${w1}`);
 
+  if (room.isEvent) settleEventWager(room, winnerSeat, reason);
+
   addAdminLog('game_finished', null, {
     roomCode: room.code,
     players: room.players.map(p => ({ name: p.name, type: 'user', username: p.username })),
@@ -1779,6 +2319,7 @@ function finishRound(room) {
 
 function closeRoom(room, message = 'Phòng đã đóng.') {
   if (!room) return;
+  if (room.isEvent && room.wagerLocked && !room.eventSettled) refundEventWagers(room, message);
   room.players.forEach((p) => {
     if (!p?.id) return;
     const playerSocket = io.sockets.sockets.get(p.id);
@@ -1838,6 +2379,7 @@ io.on('connection', (socket) => {
       sendProfile(socket);
       broadcastAdminUsers();
       emitLeaderboardToSocket(socket);
+      emitEventStateToSocket(socket);
       if (safeUser(user).isAdmin) { emitAdminUsersToSocket(socket); emitAdminSettingsToSocket(socket); emitAdminAlertsToSocket(socket); }
       if (rejoined) {
         const room = rooms.get(rejoined.code);
@@ -1871,6 +2413,7 @@ io.on('connection', (socket) => {
       sendProfile(socket);
       broadcastAdminUsers();
       emitLeaderboardToSocket(socket);
+      emitEventStateToSocket(socket);
       if (safeUser(user).isAdmin) { emitAdminUsersToSocket(socket); emitAdminSettingsToSocket(socket); emitAdminAlertsToSocket(socket); }
       if (rejoined) {
         const room = rooms.get(rejoined.code);
@@ -1908,6 +2451,7 @@ io.on('connection', (socket) => {
       sendProfile(socket);
       broadcastLeaderboard();
       broadcastAdminUsers();
+      broadcastEventState();
     } catch (err) {
       cb?.({ ok: false, error: 'Không tạo được tài khoản.' });
     }
@@ -1971,6 +2515,9 @@ io.on('connection', (socket) => {
       closeAllRoomsForRestore('Admin vừa khôi phục dữ liệu tài khoản. Phòng đã đóng, hãy tạo phòng mới.');
       db.users = imported.users;
       db.sessions = imported.sessions;
+      db.settings = imported.settings;
+      db.tokenTransactions = imported.tokenTransactions;
+      db.eventMatches = imported.eventMatches;
       migrateDb(db);
       saveDb();
 
@@ -1992,6 +2539,7 @@ io.on('connection', (socket) => {
       broadcastAdminUsers();
       broadcastAdminAlerts();
       broadcastAdminBattleLogs();
+      broadcastEventState();
       io.sockets.sockets.forEach((s) => {
         if (s.id !== socket.id) s.emit('accountsRestored', { message: 'Admin vừa khôi phục dữ liệu tài khoản. Trang sẽ tải lại.' });
       });
@@ -2042,18 +2590,22 @@ io.on('connection', (socket) => {
         s.disconnect(true);
       });
 
-      for (const room of rooms.values()) {
-        let changed = false;
-        room.players.forEach((p, seat) => {
+      for (const room of Array.from(rooms.values())) {
+        const involved = room.players.some(p => p?.accountId === target.id);
+        if (!involved) continue;
+        if (room.isEvent) {
+          closeRoom(room, 'Một tài khoản trong phòng Trà Nguyệt đã bị admin xóa. Phòng đóng và cược đã được hoàn.');
+          continue;
+        }
+        room.players.forEach((p) => {
           if (p?.accountId === target.id) {
             p.accountId = null;
             p.username = 'deleted';
             p.name = `${p.name} (đã xóa tài khoản)`;
             p.connected = false;
-            changed = true;
           }
         });
-        if (changed) emitRoom(room);
+        emitRoom(room);
       }
 
       saveDb();
@@ -2098,7 +2650,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('createAccount', ({ username, password, displayName, isAdmin, isVip }, cb) => {
+  socket.on('createAccount', ({ username, password, displayName, isAdmin, isVip, isStaff, isManager }, cb) => {
     try {
       const profile = currentProfile(socket);
       if (!profile?.isAdmin) return cb?.({ ok: false, error: 'Chỉ admin mới được tạo tài khoản.' });
@@ -2110,10 +2662,17 @@ io.on('connection', (socket) => {
       if (passwordErrorText) return cb?.({ ok: false, error: passwordErrorText });
       if (getUserByUsername(cleanUsername)) return cb?.({ ok: false, error: 'Username này đã tồn tại.' });
 
-      const user = makeUser(cleanUsername, password, cleanDisplayName, !!isAdmin, !!isVip);
+      const user = makeUser(cleanUsername, password, cleanDisplayName, !!isAdmin, !!isVip, !!isStaff, !!isManager);
       db.users.push(user);
       saveDb();
-      addAdminLog('create_account', socket, { createdUsername: cleanUsername, createdDisplayName: cleanDisplayName, createdIsAdmin: !!isAdmin, createdIsVip: !!isVip });
+      addAdminLog('create_account', socket, {
+        createdUsername: cleanUsername,
+        createdDisplayName: cleanDisplayName,
+        createdIsAdmin: !!isAdmin,
+        createdIsVip: !!isVip,
+        createdIsStaff: !!isStaff,
+        createdIsManager: !!isManager
+      });
       cb?.({ ok: true, user: safeUser(user), message: `Đã tạo tài khoản ${cleanUsername}.` });
       broadcastLeaderboard();
       broadcastAdminUsers();
@@ -2156,6 +2715,96 @@ io.on('connection', (socket) => {
     }
   });
 
+
+  socket.on('toggleTeaBlackWhite', ({ userId, isTeaBlackWhite } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!profile?.isAdmin) return cb?.({ ok: false, error: 'Chỉ Admin mới chỉnh role Tea Black White tại bảng tài khoản.' });
+      const target = getUserById(userId);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản.' });
+      target.isTeaBlackWhite = !!isTeaBlackWhite;
+      saveDb();
+      addAdminLog('toggle_tea_black_white', socket, { username: target.username, isTeaBlackWhite: target.isTeaBlackWhite });
+      socketsForUser(target.id).forEach(sendProfile);
+      for (const room of rooms.values()) {
+        let changed = false;
+        room.players.forEach((p) => {
+          if (p?.accountId === target.id) {
+            p.isTeaBlackWhite = target.isTeaBlackWhite;
+            changed = true;
+          }
+        });
+        if (changed) emitRoom(room);
+      }
+      broadcastAdminUsers();
+      broadcastEventState();
+      cb?.({ ok: true, message: `${target.displayName} ${target.isTeaBlackWhite ? 'đã được cấp' : 'đã bị gỡ'} role Tea Black White.` });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không chỉnh được role Tea Black White.' });
+    }
+  });
+
+  socket.on('toggleStaff', ({ userId, isStaff } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!profile?.isAdmin) return cb?.({ ok: false, error: 'Chỉ admin mới chỉnh role Tea Staff.' });
+      const target = getUserById(userId);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản.' });
+      if (target.isAdmin) return cb?.({ ok: false, error: 'Không cần cấp Tea Staff cho tài khoản admin.' });
+      target.isStaff = !!isStaff;
+      if (target.isStaff) target.isManager = false;
+      ensureUserFields(target);
+      saveDb();
+      for (const room of rooms.values()) {
+        room.players.forEach(p => {
+          if (p?.accountId === target.id) {
+            p.isStaff = target.isStaff;
+            p.isManager = target.isManager;
+            p.roleBadges = roleBadgesForUser(target);
+          }
+        });
+      }
+      socketsForUser(target.id).forEach(sendProfile);
+      addAdminLog('toggle_staff', socket, { username: target.username, isStaff: target.isStaff });
+      broadcastAdminUsers();
+      broadcastEventState();
+      emitAllRooms();
+      cb?.({ ok: true, message: `${target.displayName} ${target.isStaff ? 'đã được cấp Tea Staff' : 'đã bị gỡ Tea Staff'}.` });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không chỉnh được role Tea Staff.' });
+    }
+  });
+
+  socket.on('toggleManager', ({ userId, isManager } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!profile?.isAdmin) return cb?.({ ok: false, error: 'Chỉ admin mới chỉnh role Tea Manager.' });
+      const target = getUserById(userId);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản.' });
+      if (target.isAdmin) return cb?.({ ok: false, error: 'Không cần cấp Tea Manager cho tài khoản admin.' });
+      target.isManager = !!isManager;
+      if (target.isManager) target.isStaff = false;
+      ensureUserFields(target);
+      saveDb();
+      for (const room of rooms.values()) {
+        room.players.forEach(p => {
+          if (p?.accountId === target.id) {
+            p.isStaff = target.isStaff;
+            p.isManager = target.isManager;
+            p.roleBadges = roleBadgesForUser(target);
+          }
+        });
+      }
+      socketsForUser(target.id).forEach(sendProfile);
+      addAdminLog('toggle_manager', socket, { username: target.username, isManager: target.isManager });
+      broadcastAdminUsers();
+      broadcastEventState();
+      emitAllRooms();
+      cb?.({ ok: true, message: `${target.displayName} ${target.isManager ? 'đã được cấp Tea Manager' : 'đã bị gỡ Tea Manager'}.` });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không chỉnh được role Tea Manager.' });
+    }
+  });
 
   socket.on('adminSetUserPassword', ({ userId, newPassword } = {}, cb) => {
     try {
@@ -2246,6 +2895,9 @@ io.on('connection', (socket) => {
         room.players[seat].avatar = updated.avatar;
         room.players[seat].isAdmin = !!updated.isAdmin;
         room.players[seat].isVip = !!updated.isVip;
+        room.players[seat].isStaff = !!updated.isStaff;
+        room.players[seat].isManager = !!updated.isManager;
+        room.players[seat].isTeaBlackWhite = !!updated.isTeaBlackWhite;
         room.players[seat].roleBadges = updated.roleBadges || [];
         emitRoom(room);
       }
@@ -2260,6 +2912,198 @@ io.on('connection', (socket) => {
     cb?.({ ok: true, profile });
     sendProfile(socket);
     emitLeaderboardToSocket(socket);
+    emitEventStateToSocket(socket);
+  });
+
+  socket.on('getEventState', (_payload, cb) => {
+    try {
+      const payload = eventStatePayload(socket);
+      cb?.({ ok: true, ...payload });
+      emitEventStateToSocket(socket);
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không tải được thông tin event.' });
+    }
+  });
+
+  socket.on('updateEventSettings', ({ eventEnabled, eventName, eventStartAt, eventEndAt, eventMaxBet } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!profile?.isAdmin) return cb?.({ ok: false, error: 'Chỉ admin mới chỉnh được event.' });
+      const settings = appSettings();
+      if (typeof eventEnabled === 'boolean') settings.eventEnabled = eventEnabled;
+      if (eventName !== undefined) settings.eventName = cleanText(eventName, 60) || DEFAULT_EVENT_NAME;
+      if (eventStartAt !== undefined) settings.eventStartAt = cleanText(eventStartAt, 40);
+      if (eventEndAt !== undefined) settings.eventEndAt = cleanText(eventEndAt, 40);
+      if (eventMaxBet !== undefined) {
+        const value = Number(eventMaxBet);
+        if (!Number.isSafeInteger(value) || value < 1 || value > MAX_EVENT_WAGER) {
+          return cb?.({ ok: false, error: `Cược tối đa phải là số nguyên từ 1 đến ${MAX_EVENT_WAGER.toLocaleString('vi-VN')} TeaCoin.` });
+        }
+        settings.eventMaxBet = value;
+      }
+      if (settings.eventStartAt && settings.eventEndAt && Date.parse(settings.eventEndAt) <= Date.parse(settings.eventStartAt)) {
+        return cb?.({ ok: false, error: 'Thời gian kết thúc phải sau thời gian bắt đầu.' });
+      }
+      db.settings = normalizeSettings(settings);
+      saveDb();
+      addAdminLog('update_event_settings', socket, { ...db.settings, seasonFund: undefined });
+      broadcastEventState();
+      cb?.({ ok: true, event: eventStatePayload(socket).event, message: 'Đã lưu cài đặt event.' });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không lưu được cài đặt event.' });
+    }
+  });
+
+  socket.on('grantTokens', ({ username, amount, reason } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!canGrantTokens(profile)) return cb?.({ ok: false, error: 'Chỉ Tea Staff, Tea Manager hoặc Admin mới được thêm TeaCoin.' });
+      const target = getUserByUsername(username);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản nhận TeaCoin.' });
+      const value = Number(amount);
+      if (!Number.isSafeInteger(value) || value < 1 || value > 1000000000) return cb?.({ ok: false, error: 'Số TeaCoin phải là số nguyên từ 1 đến 1.000.000.000.' });
+      ensureUserFields(target);
+      target.tokenBalance += value;
+      const entry = addTokenTransaction('grant', {
+        target: { accountId: target.id, username: target.username, displayName: target.displayName },
+        amount: value,
+        balanceAfter: target.tokenBalance,
+        reason: reason || 'Cấp TeaCoin event',
+        public: true
+      }, socket);
+      saveDb();
+      addAdminLog('grant_tokens', socket, { targetUsername: target.username, amount: value, balanceAfter: target.tokenBalance, reason: entry.reason });
+      socketsForUser(target.id).forEach(sendProfile);
+      broadcastAdminUsers();
+      broadcastEventState();
+      cb?.({ ok: true, message: `Đã thêm ${value.toLocaleString('vi-VN')} TeaCoin cho ${target.displayName}.`, transaction: entry });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không thêm được TeaCoin.' });
+    }
+  });
+
+
+  socket.on('deductTeaCoins', ({ username, amount, reason } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!canDeductTeaCoins(profile)) return cb?.({ ok: false, error: 'Chỉ Tea Manager hoặc Admin mới được trừ TeaCoin.' });
+      const target = getUserByUsername(username);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản cần trừ TeaCoin.' });
+      if (!profile.isAdmin && (target.isAdmin || target.isManager)) {
+        return cb?.({ ok: false, error: 'Tea Manager không thể trừ TeaCoin của Admin hoặc Tea Manager khác.' });
+      }
+      const value = Number(amount);
+      const cleanReason = cleanText(reason, 160);
+      if (!Number.isSafeInteger(value) || value < 1 || value > 1000000000) {
+        return cb?.({ ok: false, error: 'Số TeaCoin phải là số nguyên từ 1 đến 1.000.000.000.' });
+      }
+      if (!cleanReason) return cb?.({ ok: false, error: 'Bắt buộc nhập lý do trừ TeaCoin.' });
+      ensureUserFields(target);
+      if (target.tokenBalance < value) {
+        return cb?.({ ok: false, error: `${target.displayName} chỉ có ${target.tokenBalance.toLocaleString('vi-VN')} TeaCoin.` });
+      }
+      target.tokenBalance -= value;
+      const entry = addTokenTransaction('deduct', {
+        target: { accountId: target.id, username: target.username, displayName: target.displayName },
+        amount: -value,
+        balanceAfter: target.tokenBalance,
+        reason: cleanReason,
+        public: true
+      }, socket);
+      saveDb();
+      addAdminLog('deduct_teacoins', socket, {
+        targetUsername: target.username,
+        amount: value,
+        balanceAfter: target.tokenBalance,
+        reason: cleanReason
+      });
+      socketsForUser(target.id).forEach(sendProfile);
+      broadcastAdminUsers();
+      broadcastEventState();
+      cb?.({ ok: true, message: `Đã trừ ${value.toLocaleString('vi-VN')} TeaCoin của ${target.displayName}.`, transaction: entry });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không trừ được TeaCoin.' });
+    }
+  });
+
+  socket.on('setTeaBlackWhiteRole', ({ username, enabled = true } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!canGrantTeaBlackWhite(profile)) return cb?.({ ok: false, error: 'Chỉ Tea Staff, Tea Manager hoặc Admin mới được cấp role Tea Black White.' });
+      const target = getUserByUsername(username);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản.' });
+      const nextValue = enabled !== false;
+      if (!nextValue && !canRemoveTeaBlackWhite(profile)) {
+        return cb?.({ ok: false, error: 'Chỉ Tea Manager hoặc Admin mới được gỡ role Tea Black White.' });
+      }
+      ensureUserFields(target);
+      if (target.isTeaBlackWhite === nextValue) {
+        return cb?.({ ok: true, message: `${target.displayName} ${nextValue ? 'đã có' : 'không có'} role Tea Black White.` });
+      }
+      target.isTeaBlackWhite = nextValue;
+      const entry = addTokenTransaction(nextValue ? 'tea_role_grant' : 'tea_role_revoke', {
+        target: { accountId: target.id, username: target.username, displayName: target.displayName },
+        amount: 0,
+        reason: nextValue ? 'Cấp role người chơi event' : 'Gỡ role người chơi event',
+        public: false,
+        details: { enabled: nextValue }
+      }, socket);
+      saveDb();
+      addAdminLog(nextValue ? 'grant_tea_black_white' : 'revoke_tea_black_white', socket, {
+        targetUsername: target.username,
+        enabled: nextValue
+      });
+      socketsForUser(target.id).forEach(sendProfile);
+      for (const room of rooms.values()) {
+        let changed = false;
+        room.players.forEach((p) => {
+          if (p?.accountId === target.id) {
+            p.isTeaBlackWhite = nextValue;
+            changed = true;
+          }
+        });
+        if (changed) emitRoom(room);
+      }
+      broadcastAdminUsers();
+      broadcastEventState();
+      cb?.({ ok: true, message: `${nextValue ? 'Đã cấp' : 'Đã gỡ'} role Tea Black White ${nextValue ? 'cho' : 'khỏi'} ${target.displayName}.`, transaction: entry });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không cập nhật được role Tea Black White.' });
+    }
+  });
+
+  socket.on('managerRenamePlayer', ({ username, displayName } = {}, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!canRenamePlayers(profile)) return cb?.({ ok: false, error: 'Chỉ Tea Manager hoặc Admin mới đổi được tên người chơi trong event.' });
+      const target = getUserByUsername(username);
+      if (!target) return cb?.({ ok: false, error: 'Không tìm thấy tài khoản.' });
+      if (!profile.isAdmin && (target.isAdmin || target.isManager)) return cb?.({ ok: false, error: 'Tea Manager không thể đổi tên Admin hoặc Tea Manager khác.' });
+      const newName = cleanText(displayName, 24);
+      if (!newName) return cb?.({ ok: false, error: 'Tên hiển thị không được để trống.' });
+      const oldName = target.displayName;
+      target.displayName = newName;
+      addTokenTransaction('rename', {
+        target: { accountId: target.id, username: target.username, displayName: newName },
+        amount: 0,
+        reason: `${oldName} → ${newName}`,
+        details: { oldName, newName }
+      }, socket);
+      saveDb();
+      addAdminLog('manager_rename_player', socket, { targetUsername: target.username, oldName, newName });
+      socketsForUser(target.id).forEach(sendProfile);
+      for (const room of rooms.values()) {
+        let changed = false;
+        room.players.forEach(p => { if (p?.accountId === target.id) { p.name = newName; changed = true; } });
+        if (changed) emitRoom(room);
+      }
+      broadcastAdminUsers();
+      broadcastLeaderboard();
+      broadcastEventState();
+      cb?.({ ok: true, message: `Đã đổi tên @${target.username} thành ${newName}.` });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không đổi được tên người chơi.' });
+    }
   });
 
   socket.on('getLeaderboard', (_payload, cb) => {
@@ -2345,6 +3189,85 @@ io.on('connection', (socket) => {
       cb?.({ ok: false, error: 'Không chỉnh được điểm bảng xếp hạng.' });
     }
   });
+  socket.on('createEventRoom', ({ wager } = {}, cb) => {
+    try {
+      const profile = requireAuth(socket, cb);
+      if (!profile) return;
+      const time = eventTimeState();
+      if (!time.active) return cb?.({ ok: false, error: time.message });
+      const checked = validateEventWager(wager);
+      if (!checked.ok) return cb?.({ ok: false, error: checked.error });
+      const user = getUserById(profile.id);
+      if (!user || Number(user.tokenBalance || 0) < checked.wager) return cb?.({ ok: false, error: 'Bạn không đủ TeaCoin cho mức cược này.' });
+
+      let code = makeCode();
+      while (rooms.has(code)) code = makeCode();
+      const player = profileForPlayer(socket);
+      const room = {
+        code,
+        isEvent: true,
+        wager: checked.wager,
+        wagerLocked: false,
+        eventSettled: false,
+        eventMatchId: '',
+        eventSettlement: null,
+        started: false,
+        finished: false,
+        statsRecorded: false,
+        maxRounds: 9,
+        targetWins: 5,
+        round: 1,
+        firstSeat: 0,
+        lastWinnerSeat: null,
+        phase: 'lobby',
+        players: [{ id: socket.id, ...player, remaining: 99, wins: 0, connected: true }, null],
+        current: resetCurrent(),
+        lastRound: null,
+        rounds: [],
+        log: [`${player.name} đã tạo phòng Trà Nguyệt ${code} với mức cược ${checked.wager.toLocaleString('vi-VN')} TeaCoin/người`]
+      };
+      rooms.set(code, room);
+      socket.join(code);
+      socket.data.roomCode = code;
+      socket.data.seat = 0;
+      addAdminLog('create_event_room', socket, { roomCode: code, wager: checked.wager });
+      cb?.({ ok: true, code, seat: 0 });
+      emitRoom(room);
+      emitRoomEffect(room, room.players[0], 'tạo phòng Trà Nguyệt');
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không tạo được phòng Trà Nguyệt.' });
+    }
+  });
+
+  socket.on('joinEventRoom', ({ code } = {}, cb) => {
+    try {
+      const profile = requireAuth(socket, cb);
+      if (!profile) return;
+      const time = eventTimeState();
+      if (!time.active) return cb?.({ ok: false, error: time.message });
+      code = String(code || '').trim().toUpperCase();
+      const room = rooms.get(code);
+      if (!room || !room.isEvent) return cb?.({ ok: false, error: 'Không tìm thấy phòng Trà Nguyệt.' });
+      if (room.started) return cb?.({ ok: false, error: 'Ván đã bắt đầu.' });
+      if (room.players[1]?.connected) return cb?.({ ok: false, error: 'Phòng đã đủ 2 người.' });
+      if (room.players[0]?.accountId === profile.id) return cb?.({ ok: false, error: 'Bạn không thể tự vào phòng của chính mình bằng cùng tài khoản.' });
+      const user = getUserById(profile.id);
+      if (!user || Number(user.tokenBalance || 0) < Number(room.wager || 0)) return cb?.({ ok: false, error: 'Bạn không đủ TeaCoin cho mức cược của phòng.' });
+      const player = profileForPlayer(socket);
+      room.players[1] = { id: socket.id, ...player, remaining: 99, wins: 0, connected: true };
+      room.log.push(`${player.name} đã vào phòng Trà Nguyệt`);
+      socket.join(code);
+      socket.data.roomCode = code;
+      socket.data.seat = 1;
+      addAdminLog('join_event_room', socket, { roomCode: code, wager: room.wager });
+      cb?.({ ok: true, code, seat: 1 });
+      emitRoom(room);
+      emitRoomEffect(room, room.players[1], 'vào phòng Trà Nguyệt');
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không vào được phòng Trà Nguyệt.' });
+    }
+  });
+
   socket.on('createRoom', (cb) => {
     try {
       const profile = requireAuth(socket, cb);
@@ -2397,6 +3320,7 @@ io.on('connection', (socket) => {
       code = String(code || '').trim().toUpperCase();
       const room = rooms.get(code);
       if (!room) return cb?.({ ok: false, error: 'Không tìm thấy phòng.' });
+      if (room.isEvent) return cb?.({ ok: false, error: 'Đây là phòng Trà Nguyệt. Hãy vào bằng mục Đen Trắng Trong Tách Trà Có Trăng Và Sao.' });
 
       if (profile.type === 'user') {
         const existingSeat = room.players.findIndex(p => p?.accountId === profile.id);
@@ -2433,6 +3357,13 @@ io.on('connection', (socket) => {
     const name = room.players[seat]?.name || 'Một người chơi';
     addAdminLog('leave_room', socket, { roomCode: room.code, seat, player: name });
     cb?.({ ok: true });
+    if (room.isEvent && room.started && room.wagerLocked && !room.eventSettled) {
+      const opponentSeat = seat === 0 ? 1 : 0;
+      room.players[opponentSeat].wins = room.targetWins || 5;
+      room.log.push(`${name} rời ván event và bị xử thua.`);
+      finishGame(room, `${name} rời phòng giữa ván event và bị xử thua.`);
+      return;
+    }
     closeRoom(room, `${name} đã rời phòng. Phòng đã được đóng, hãy tạo phòng mới nếu muốn chơi.`);
   });
 
@@ -2442,6 +3373,10 @@ io.on('connection', (socket) => {
     const { room, seat } = owned;
     if (seat !== 0) return cb?.({ ok: false, error: 'Chỉ chủ phòng được bắt đầu.' });
     if (!room.players[0] || !room.players[1]) return cb?.({ ok: false, error: 'Cần đủ 2 người.' });
+    if (room.isEvent) {
+      const lockResult = lockEventWagers(room);
+      if (!lockResult.ok) return cb?.({ ok: false, error: lockResult.error });
+    }
 
     resetGame(room, false);
     addAdminLog('start_game', socket, {
@@ -2525,7 +3460,7 @@ io.on('connection', (socket) => {
         const r = rooms.get(code);
         if (!r) return;
         const anyConnected = r.players.some(p => p?.connected);
-        if (!anyConnected) rooms.delete(code);
+        if (!anyConnected) closeRoom(r, 'Cả hai người chơi đã mất kết nối quá lâu. Phòng đã đóng và cược event (nếu có) đã được hoàn.');
       }, 10 * 60 * 1000);
     }
 
@@ -2540,6 +3475,7 @@ io.on('connection', (socket) => {
 async function startServer() {
   try {
     db = await initDb();
+    reconcileInterruptedEventMatches();
     server.listen(PORT, () => {
       console.log(`Đen Trắng II đang chạy tại http://localhost:${PORT}`);
       console.log(USE_POSTGRES ? 'Chế độ lưu dữ liệu: Neon/Postgres' : 'Chế độ lưu dữ liệu: file JSON local');
