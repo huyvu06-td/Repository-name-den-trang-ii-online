@@ -1254,6 +1254,10 @@ function canViewSeasonFund(userOrProfile) {
   return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
 }
 
+function canViewAccountCreationStats(userOrProfile) {
+  return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
+}
+
 function canDeductTeaCoins(userOrProfile) {
   return !!(userOrProfile && (userOrProfile.isAdmin || userOrProfile.isManager));
 }
@@ -1389,6 +1393,50 @@ function eventAuditFeed(limit = 100) {
     .reverse();
 }
 
+function vietnamDateKey(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Không rõ';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+function getAccountCreationStats() {
+  const accounts = db.users
+    .map((user) => {
+      ensureUserFields(user);
+      return {
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        createdAt: user.createdAt || '',
+        isTeaBlackWhite: !!user.isTeaBlackWhite
+      };
+    })
+    .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
+
+  const dailyMap = new Map();
+  for (const account of accounts) {
+    const date = vietnamDateKey(account.createdAt);
+    dailyMap.set(date, (dailyMap.get(date) || 0) + 1);
+  }
+
+  const daily = Array.from(dailyMap.entries())
+    .map(([date, count]) => ({ date, count }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  return {
+    totalAccounts: accounts.length,
+    accounts,
+    daily
+  };
+}
+
 function eventStatePayload(socket) {
   const profile = currentProfile(socket);
   const user = profile?.id ? getUserById(profile.id) : null;
@@ -1421,6 +1469,7 @@ function eventStatePayload(socket) {
       canGrantTeaBlackWhite: canGrantTeaBlackWhite(profile),
       canRemoveTeaBlackWhite: canRemoveTeaBlackWhite(profile),
       isTeaBlackWhite: !!user?.isTeaBlackWhite,
+      canViewAccountStats: canViewAccountCreationStats(profile),
       canManage: canManageEvent(profile)
     } : null,
     tokenLeaderboard: getTokenLeaderboard(50),
@@ -2922,6 +2971,18 @@ io.on('connection', (socket) => {
       emitEventStateToSocket(socket);
     } catch (err) {
       cb?.({ ok: false, error: 'Không tải được thông tin event.' });
+    }
+  });
+
+  socket.on('getAccountCreationStats', (_payload, cb) => {
+    try {
+      const profile = currentProfile(socket);
+      if (!canViewAccountCreationStats(profile)) {
+        return cb?.({ ok: false, error: 'Chỉ Tea Manager hoặc Admin mới xem được thống kê tài khoản.' });
+      }
+      cb?.({ ok: true, ...getAccountCreationStats() });
+    } catch (err) {
+      cb?.({ ok: false, error: 'Không tải được thống kê tài khoản.' });
     }
   });
 

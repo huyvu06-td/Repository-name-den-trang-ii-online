@@ -142,3 +142,10 @@ Dữ liệu vẫn lưu trong Neon/Postgres bằng các cột/bảng nội bộ h
 - Role chỉ hiển thị trong event/phòng event, không tạo quyền quản trị ngoài event.
 - Có bảng xếp hạng riêng cho người có role Tea Black White, sắp xếp theo số TeaCoin đang có.
 - Khi deploy, server tự thêm cột `users.is_tea_black_white` trên Neon; không cần chạy SQL thủ công.
+
+
+## Bản cập nhật font tiếng Việt và thống kê tài khoản
+
+- Toàn bộ khu vực event dùng font hệ thống hỗ trợ đầy đủ tiếng Việt, không tải font ngoài.
+- Tea Manager và Admin có bảng riêng xem username, tên hiển thị, thời gian tạo tài khoản và tổng số tài khoản tạo theo từng ngày (múi giờ Việt Nam).
+- Bảng thống kê này không hiển thị mật khẩu hoặc địa chỉ IP. Tea Staff không có quyền xem.

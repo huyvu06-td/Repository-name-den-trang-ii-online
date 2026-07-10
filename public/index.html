@@ -15,20 +15,20 @@
   <main class="app">
     <section class="card hero" id="authBox">
       <h1>Đen Trắng II</h1>
-      <p>Đăng nhập hoặc tạo tài khoản để chơi.</p>
+      <p>Đăng nhập hoặc tạo tài khoản để chơi và lưu tỉ lệ thắng 10 ván gần nhất.</p>
 
       <h2>Đăng nhập</h2>
       <label>Tài khoản</label>
-      <input id="loginUsername" maxlength="24" placeholder="Ví dụ: player01" autocomplete="username" />
+      <input id="loginUsername" maxlength="24" placeholder="Ví dụ: admin" autocomplete="username" />
 
       <label>Mật khẩu</label>
       <input id="loginPassword" type="password" maxlength="12" placeholder="Mật khẩu" autocomplete="current-password" />
 
       <button id="loginBtn">Đăng nhập</button>
-    
+      <p class="muted small">Admin mặc định lần đầu: <b>admin</b> / <b>admin123</b>. Nên đổi bằng biến môi trường khi deploy.</p>
 
       <div class="divider">Tạo tài khoản mới</div>
-     
+      <p class="muted small">Người chơi có thể tự tạo tài khoản thường. Chỉ admin mới tạo được tài khoản admin.</p>
       <label>Username</label>
       <input id="registerUsername" maxlength="24" placeholder="vd: player01" autocomplete="username" />
 
@@ -224,6 +224,38 @@
           <div class="divider">Log quản lý event</div>
           <p class="muted small">Chỉ Tea Manager/Admin thấy. Gồm thêm/trừ TeaCoin, cấp/gỡ Tea Black White, đổi tên trong event, khóa cược, trả thưởng và hoàn cược.</p>
           <ul id="eventAuditList" class="admin-log-list"></ul>
+        </div>
+
+        <div id="accountCreationPanel" class="event-box tea-account-stats hidden">
+          <div class="panel-head">
+            <div>
+              <h3>🌸 Thống kê tài khoản</h3>
+              <p class="muted small">Chỉ Tea Manager và Admin thấy. Bảng này không hiển thị mật khẩu hoặc địa chỉ IP.</p>
+            </div>
+            <button id="refreshAccountStatsBtn" class="secondary small-btn" type="button">Tải lại</button>
+          </div>
+          <div class="tea-account-total">Tổng tài khoản: <b id="totalAccountCount">0</b></div>
+          <p class="error" id="accountStatsError"></p>
+          <div class="grid two tea-account-stats-grid">
+            <div>
+              <h3>Tài khoản và thời gian tạo</h3>
+              <div class="tea-table-wrap">
+                <table class="tea-stats-table">
+                  <thead><tr><th>Tài khoản</th><th>Tên hiển thị</th><th>Thời gian tạo</th></tr></thead>
+                  <tbody id="accountCreationRows"><tr><td colspan="3" class="muted">Đang tải...</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <h3>Số tài khoản tạo mỗi ngày</h3>
+              <div class="tea-table-wrap">
+                <table class="tea-stats-table tea-daily-table">
+                  <thead><tr><th>Ngày</th><th>Số tài khoản</th></tr></thead>
+                  <tbody id="dailyAccountRows"><tr><td colspan="2" class="muted">Đang tải...</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 

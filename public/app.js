@@ -27,6 +27,7 @@ let eventState = {
   auditFeed: []
 };
 let eventCountdownTimer = null;
+let accountCreationStatsLoaded = false;
 
 
 const $ = (id) => document.getElementById(id);
@@ -112,6 +113,7 @@ $('joinBtn').onclick = () => {
 };
 
 $('refreshEventBtn').onclick = () => loadEventState(true);
+$('refreshAccountStatsBtn').onclick = () => loadAccountCreationStats(true);
 
 $('createEventRoomBtn').onclick = () => {
   eventRoomError.textContent = '';
@@ -431,6 +433,57 @@ function loadEventState(showMessage = false) {
     };
     renderEventState();
   });
+}
+
+function loadAccountCreationStats(showMessage = false) {
+  const errorEl = $('accountStatsError');
+  if (showMessage && errorEl) errorEl.textContent = 'Đang tải thống kê tài khoản...';
+  socket.emit('getAccountCreationStats', {}, (res) => {
+    if (!res.ok) {
+      if (errorEl) errorEl.textContent = res.error;
+      return;
+    }
+    if (errorEl) errorEl.textContent = '';
+    accountCreationStatsLoaded = true;
+    renderAccountCreationStats(res);
+  });
+}
+
+function formatAccountCreatedAt(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Không rõ';
+  return date.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  });
+}
+
+function formatDailyDate(dateKey) {
+  const match = String(dateKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateKey || 'Không rõ';
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+function renderAccountCreationStats(data = {}) {
+  const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  const daily = Array.isArray(data.daily) ? data.daily : [];
+  $('totalAccountCount').textContent = Number(data.totalAccounts || accounts.length).toLocaleString('vi-VN');
+  $('accountCreationRows').innerHTML = accounts.length ? accounts.map((account) => `
+    <tr>
+      <td><b>@${escapeHtml(account.username || '')}</b>${account.isTeaBlackWhite ? '<span class="tea-account-role">🍵</span>' : ''}</td>
+      <td>${escapeHtml(account.displayName || '')}</td>
+      <td>${escapeHtml(formatAccountCreatedAt(account.createdAt))}</td>
+    </tr>
+  `).join('') : '<tr><td colspan="3" class="muted">Chưa có tài khoản.</td></tr>';
+
+  $('dailyAccountRows').innerHTML = daily.length ? daily.map((item) => `
+    <tr><td>${escapeHtml(formatDailyDate(item.date))}</td><td><b>${Number(item.count || 0).toLocaleString('vi-VN')}</b></td></tr>
+  `).join('') : '<tr><td colspan="2" class="muted">Chưa có dữ liệu theo ngày.</td></tr>';
 }
 
 function toLocalInputValue(iso) {
@@ -1456,6 +1509,8 @@ function renderEventState() {
   $('managerRenamePanel').classList.toggle('hidden', !me.canRename);
   $('eventAdminSettings').classList.toggle('hidden', !me.canManage);
   $('eventAuditPanel').classList.toggle('hidden', !me.canViewFund);
+  $('accountCreationPanel').classList.toggle('hidden', !me.canViewAccountStats);
+  if (me.canViewAccountStats && !accountCreationStatsLoaded) loadAccountCreationStats(false);
 
   if (me.canManage) {
     $('eventEnabledInput').checked = !!e.enabled;

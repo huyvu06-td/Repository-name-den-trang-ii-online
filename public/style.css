@@ -932,7 +932,7 @@ body.vip-mystic-theme button:not(.secondary):not(.danger-btn) {
   width: 290px;
   height: 70px;
   color: rgba(135, 75, 99, .22);
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: var(--tea-font);
   font-size: 23px;
   letter-spacing: 14px;
   pointer-events: none;
@@ -964,7 +964,7 @@ body.vip-mystic-theme button:not(.secondary):not(.danger-btn) {
 .tea-event-title-wrap h2 {
   margin: 0;
   color: #713f54;
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: var(--tea-font);
   font-weight: 700;
   letter-spacing: .35px;
   text-shadow: 0 1px 0 rgba(255,255,255,.8);
@@ -985,11 +985,11 @@ body.vip-mystic-theme button:not(.secondary):not(.danger-btn) {
 }
 
 .tea-cup { font-size: 28px; filter: sepia(.2) saturate(.8); }
-.tea-moon { color: #8f5970; font: 700 26px/1 Georgia, serif; }
+.tea-moon { color: #8f5970; font: 700 26px/1 var(--tea-font); }
 .tea-star { color: #c8869e; font-size: 15px; animation: teaStarlight 2.8s ease-in-out infinite; }
 
 .event-panel .muted { color: #825e6c; }
-.event-panel label { color: #704a59; font-family: Georgia, 'Times New Roman', serif; }
+.event-panel label { color: #704a59; font-family: var(--tea-font); }
 .event-panel input {
   color: #57323f;
   border-color: rgba(148, 82, 106, .36);
@@ -1032,10 +1032,10 @@ body.vip-mystic-theme button:not(.secondary):not(.danger-btn) {
 }
 
 .event-summary-grid span { color: #896270; font-size: 13px; }
-.event-summary-grid b { color: #814c62; font: 700 21px/1.2 Georgia, serif; }
+.event-summary-grid b { color: #814c62; font: 700 21px/1.2 var(--tea-font); }
 .event-countdown {
   color: #8f506a;
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: var(--tea-font);
   font-weight: 800;
   letter-spacing: .2px;
 }
@@ -1056,7 +1056,7 @@ body.vip-mystic-theme button:not(.secondary):not(.danger-btn) {
 .event-lists-grid h3,
 .event-panel .divider {
   color: #754458;
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: var(--tea-font);
 }
 .event-room-meta {
   margin-top: 5px;
@@ -1174,4 +1174,84 @@ body.vip-mystic-theme button:not(.secondary):not(.danger-btn) {
 
 @media (max-width: 980px) {
   .event-lists-grid.grid.three { grid-template-columns: 1fr; }
+}
+
+:root {
+  --tea-font: "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+}
+
+.event-panel,
+.event-panel input,
+.event-panel button,
+.event-panel table,
+.event-panel textarea,
+.event-panel select {
+  font-family: var(--tea-font);
+  font-variant-ligatures: none;
+  text-rendering: optimizeLegibility;
+}
+
+
+/* ===== Thống kê thời gian tạo tài khoản ===== */
+.tea-account-stats {
+  border-color: rgba(177, 103, 128, .36);
+  background: linear-gradient(145deg, rgba(255, 250, 246, .72), rgba(246, 215, 226, .58));
+}
+
+.tea-account-total {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  margin: 4px 0 12px;
+  padding: 8px 12px;
+  border: 1px solid rgba(151, 83, 108, .25);
+  border-radius: 999px;
+  color: #68404f;
+  background: rgba(255,255,255,.52);
+}
+
+.tea-account-stats-grid { align-items: start; }
+.tea-table-wrap {
+  max-height: 390px;
+  overflow: auto;
+  border: 1px solid rgba(145, 78, 103, .22);
+  border-radius: 14px;
+  background: rgba(255, 252, 249, .68);
+}
+
+.tea-stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: #5f3b49;
+  font-size: 14px;
+}
+
+.tea-stats-table th,
+.tea-stats-table td {
+  padding: 10px 11px;
+  border-bottom: 1px solid rgba(145, 78, 103, .15);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.tea-stats-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: #713f54;
+  background: #f4d6e1;
+  box-shadow: 0 1px 0 rgba(145, 78, 103, .18);
+}
+
+.tea-stats-table tbody tr:hover { background: rgba(224, 151, 178, .10); }
+.tea-daily-table td:last-child,
+.tea-daily-table th:last-child { text-align: center; }
+.tea-account-role { margin-left: 6px; }
+
+@media (max-width: 720px) {
+  .tea-account-stats-grid { grid-template-columns: 1fr; }
+  .tea-stats-table { font-size: 13px; }
+  .tea-stats-table th,
+  .tea-stats-table td { padding: 9px 8px; }
 }
